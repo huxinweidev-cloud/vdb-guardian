@@ -242,10 +242,12 @@ func buildTablePlan(collection inspection.MilvusCollectionPlan, targetSchema str
 	if err != nil {
 		return PGVectorTablePlan{}, err
 	}
-	table.Indexes, err = buildIndexPlans(collection, table, identifiers)
+	var indexWarnings []string
+	table.Indexes, indexWarnings, err = buildIndexPlans(collection, table, identifiers)
 	if err != nil {
 		return PGVectorTablePlan{}, err
 	}
+	table.Warnings = append(table.Warnings, indexWarnings...)
 	return table, nil
 }
 
@@ -288,13 +290,14 @@ func RenderCreateIndexSQL(index PGVectorIndexPlan) (string, error) {
 	return fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s.%s USING %s (%s%s);", index.TargetIndex, index.TargetSchema, index.TargetTable, index.TargetIndexType, index.TargetColumn, ops), nil
 }
 
-func buildIndexPlans(collection inspection.MilvusCollectionPlan, table PGVectorTablePlan, identifiers map[string]string) ([]PGVectorIndexPlan, error) {
+func buildIndexPlans(collection inspection.MilvusCollectionPlan, table PGVectorTablePlan, identifiers map[string]string) ([]PGVectorIndexPlan, []string, error) {
 	indexes := make([]PGVectorIndexPlan, 0, len(collection.Indexes))
+	warnings := make([]string, 0)
 	for _, sourceIndex := range collection.Indexes {
 		targetColumn := identifiers[sourceIndex.Field]
 		if targetColumn == "" || sourceIndex.TargetIndexType == "" {
 			if sourceIndex.Warning != "" {
-				table.Warnings = append(table.Warnings, sourceIndex.Warning)
+				warnings = append(warnings, sourceIndex.Warning)
 			}
 			continue
 		}
@@ -303,10 +306,10 @@ func buildIndexPlans(collection inspection.MilvusCollectionPlan, table PGVectorT
 		}
 		targetIndexType := strings.ToLower(sourceIndex.TargetIndexType)
 		if err := validatePGVectorIndexType(targetIndexType); err != nil {
-			return nil, fmt.Errorf("collection %q index for field %q (source value %q): %w", collection.Name, sourceIndex.Field, sourceIndex.TargetIndexType, err)
+			return nil, nil, fmt.Errorf("collection %q index for field %q (source value %q): %w", collection.Name, sourceIndex.Field, sourceIndex.TargetIndexType, err)
 		}
 		if err := validatePGVectorIndexOps(sourceIndex.TargetOps); err != nil {
-			return nil, fmt.Errorf("collection %q index for field %q: %w", collection.Name, sourceIndex.Field, err)
+			return nil, nil, fmt.Errorf("collection %q index for field %q: %w", collection.Name, sourceIndex.Field, err)
 		}
 		targetIndex := fmt.Sprintf("%s_%s_%s_idx", table.TargetTable, targetColumn, targetIndexType)
 		plan := PGVectorIndexPlan{
@@ -328,7 +331,7 @@ func buildIndexPlans(collection inspection.MilvusCollectionPlan, table PGVectorT
 		}
 		indexes = append(indexes, plan)
 	}
-	return indexes, nil
+	return indexes, warnings, nil
 }
 
 func buildSchemaSummary(tables []PGVectorTablePlan) PGVectorSchemaSummary {

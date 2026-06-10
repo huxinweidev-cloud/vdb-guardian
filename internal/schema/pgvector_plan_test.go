@@ -227,6 +227,41 @@ func TestBuildPGVectorSchemaPlanAcceptsAllInspectionTargetTypesAndIndexWhitelist
 	}
 }
 
+func TestBuildPGVectorSchemaPlanPreservesMetadataOnlyIndexWarnings(t *testing.T) {
+	warning := "Milvus index type \"DISKANN\" is metadata-only in phase one"
+	inspectionPlan := inspection.MilvusInspectionPlan{
+		SchemaVersion: inspection.MilvusInspectionSchemaVersion,
+		Collections: []inspection.MilvusCollectionPlan{{
+			Name:       "items",
+			PrimaryKey: "id",
+			Fields: []inspection.MilvusFieldPlan{
+				{Name: "id", SourceType: inspection.MilvusDataTypeInt64, TargetType: "bigint", PrimaryKey: true, SupportLevel: inspection.SupportLevelSupported},
+				{Name: "embedding", SourceType: inspection.MilvusDataTypeFloatVector, TargetType: "vector(8)", Dimension: 8, SupportLevel: inspection.SupportLevelSupported},
+			},
+			Indexes: []inspection.MilvusIndexPlan{
+				{Field: "embedding", SourceIndexType: "DISKANN", SupportLevel: inspection.SupportLevelUnsupported, Warning: warning},
+			},
+		}},
+	}
+
+	plan, err := BuildPGVectorSchemaPlan(inspectionPlan, PGVectorSchemaPlannerOptions{TargetSchema: "public"})
+	if err != nil {
+		t.Fatalf("metadata-only index warning should not block schema planning: %v", err)
+	}
+	if len(plan.Tables) != 1 {
+		t.Fatalf("expected one table, got %#v", plan.Tables)
+	}
+	if len(plan.Tables[0].Indexes) != 0 {
+		t.Fatalf("metadata-only index should not produce executable pgvector index plans: %#v", plan.Tables[0].Indexes)
+	}
+	if !containsString(plan.Tables[0].Warnings, warning) {
+		t.Fatalf("expected table warnings to include metadata-only index warning %q, got %#v", warning, plan.Tables[0].Warnings)
+	}
+	if plan.Summary.WarningCount != 1 || plan.Summary.UnsupportedFeatureCount != 0 {
+		t.Fatalf("summary should count preserved warning without executable unsupported index, got %#v", plan.Summary)
+	}
+}
+
 func TestBuildPGVectorSchemaPlanRejectsCollectionsNormalizingToSameTargetTable(t *testing.T) {
 	inspectionPlan := inspection.MilvusInspectionPlan{
 		SchemaVersion: inspection.MilvusInspectionSchemaVersion,
@@ -268,6 +303,15 @@ func inspectionPlanWithVectorIndexFixture(targetIndexType, targetOps string) ins
 			},
 		}},
 	}
+}
+
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }
 
 func assertColumn(t *testing.T, columns []PGVectorColumnPlan, source, target, targetType string, primaryKey bool) {
