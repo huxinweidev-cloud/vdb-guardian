@@ -688,6 +688,8 @@ func pgvectorMigrationMergeSQL(request PGVectorMigrationWriteRequest, stagingTab
 			selectColumn += "::vector"
 		} else if column == request.DynamicColumn && request.DynamicColumn != "" {
 			selectColumn += "::jsonb"
+		} else if targetType := pgvectorMigrationScalarTargetType(request, column); targetType != "" {
+			selectColumn += "::" + targetType
 		}
 		selectColumns[index] = selectColumn
 		if column != request.IDColumn {
@@ -705,6 +707,15 @@ func pgvectorMigrationMergeSQL(request PGVectorMigrationWriteRequest, stagingTab
 	)
 }
 
+func pgvectorMigrationScalarTargetType(request PGVectorMigrationWriteRequest, column string) string {
+	for _, scalar := range request.ScalarColumns {
+		if scalar.TargetColumn == column {
+			return scalar.TargetType
+		}
+	}
+	return ""
+}
+
 func pgvectorMigrationCopyRows(request PGVectorMigrationWriteRequest) ([][]any, error) {
 	rows := make([][]any, len(request.Records))
 	for index, record := range request.Records {
@@ -712,9 +723,26 @@ func pgvectorMigrationCopyRows(request PGVectorMigrationWriteRequest) ([][]any, 
 		if err != nil {
 			return nil, err
 		}
-		rows[index] = args
+		rows[index] = pgvectorMigrationCopyTextRow(args)
 	}
 	return rows, nil
+}
+
+func pgvectorMigrationCopyTextRow(args []any) []any {
+	row := make([]any, len(args))
+	for index, value := range args {
+		switch typed := value.(type) {
+		case nil:
+			row[index] = nil
+		case []byte:
+			row[index] = typed
+		case string:
+			row[index] = typed
+		default:
+			row[index] = fmt.Sprint(typed)
+		}
+	}
+	return row
 }
 
 func pgvectorMigrationMappedArgs(record VectorMigrationRecord, request PGVectorMigrationWriteRequest) ([]any, error) {

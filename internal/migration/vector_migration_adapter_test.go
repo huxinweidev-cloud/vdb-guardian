@@ -168,7 +168,7 @@ func TestPGVectorMigrationTargetUsesRecordMappingColumns(t *testing.T) {
 	if adapter.writeRequest.Table != "products" || adapter.writeRequest.IDColumn != "sku" || adapter.writeRequest.VectorColumn != "embedding" {
 		t.Fatalf("unexpected mapped write request: %#v", adapter.writeRequest)
 	}
-	if !equalScalarColumns(adapter.writeRequest.ScalarColumns, []PGVectorMigrationScalarColumn{{SourceField: "product_title", TargetColumn: "title"}, {SourceField: "price", TargetColumn: "price"}}) {
+	if !equalScalarColumns(adapter.writeRequest.ScalarColumns, []PGVectorMigrationScalarColumn{{SourceField: "product_title", TargetColumn: "title", TargetType: "text"}, {SourceField: "price", TargetColumn: "price", TargetType: "double precision"}}) {
 		t.Fatalf("scalar columns = %#v", adapter.writeRequest.ScalarColumns)
 	}
 	if len(adapter.writes) != 1 || adapter.writes[0].Scalars["product_title"] != "First" || adapter.writes[0].Partition != "tenant_a" {

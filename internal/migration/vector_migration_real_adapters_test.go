@@ -201,14 +201,53 @@ func TestPGVectorMigrationTargetAutoFallbacksAfterRecoverableCopyFailure(t *test
 		TargetTable:      "products_copy",
 		PrimaryKey:       &RecordFieldMapping{SourceField: "sku", TargetColumn: "sku"},
 		Vector:           &RecordFieldMapping{SourceField: "embedding", TargetColumn: "embedding"},
+		Scalars: []RecordFieldMapping{
+			{SourceField: "title", TargetColumn: "item_title"},
+			{SourceField: "price", TargetColumn: "price_amount"},
+			{SourceField: "quantity", TargetColumn: "stock_count"},
+			{SourceField: "active", TargetColumn: "is_active"},
+			{SourceField: "category", TargetColumn: "category_name"},
+		},
+		DynamicMetadata:   &RecordFieldMapping{SourceField: "_milvus_dynamic", TargetColumn: "milvus_dynamic"},
+		PartitionMetadata: &RecordFieldMapping{SourceField: "_milvus_partition", TargetColumn: "milvus_partition"},
 	})
+	records := []VectorMigrationRecord{{
+		ID:     "sku-1",
+		Vector: []float64{0.1, 0.2},
+		Scalars: map[string]any{
+			"title":    "Complex Item",
+			"price":    19.95,
+			"quantity": int64(7),
+			"active":   true,
+			"category": nil,
+		},
+		DynamicMetadata: map[string]any{"attributes": map[string]any{"color": "blue"}, "tags": []any{"local", "copy-complex"}, "optional_note": nil},
+		Partition:       "tenant_a",
+	}}
 
-	result, err := target.WriteRecordsWithResult(ctx, "", []VectorMigrationRecord{{ID: "sku-1", Vector: []float64{0.1, 0.2}}})
+	result, err := target.WriteRecordsWithResult(ctx, "", records)
 	if err != nil {
 		t.Fatalf("WriteRecordsWithResult() error = %v", err)
 	}
 	if len(writer.copyRequests) != 1 || len(writer.requests) != 1 {
 		t.Fatalf("expected one COPY attempt and one batch-upsert fallback, got copy=%d upsert=%d", len(writer.copyRequests), len(writer.requests))
+	}
+	fallbackRequest := writer.requests[0]
+	if fallbackRequest.WriteMode != PGVectorMigrationWriteModeBatchUpsert {
+		t.Fatalf("fallback WriteMode = %q, want %q", fallbackRequest.WriteMode, PGVectorMigrationWriteModeBatchUpsert)
+	}
+	wantScalarColumns := []PGVectorMigrationScalarColumn{
+		{SourceField: "title", TargetColumn: "item_title"},
+		{SourceField: "price", TargetColumn: "price_amount"},
+		{SourceField: "quantity", TargetColumn: "stock_count"},
+		{SourceField: "active", TargetColumn: "is_active"},
+		{SourceField: "category", TargetColumn: "category_name"},
+	}
+	if !reflect.DeepEqual(fallbackRequest.ScalarColumns, wantScalarColumns) || fallbackRequest.DynamicColumn != "milvus_dynamic" || fallbackRequest.PartitionColumn != "milvus_partition" {
+		t.Fatalf("fallback mapping mutated: %#v", fallbackRequest)
+	}
+	if !reflect.DeepEqual(fallbackRequest.Records, records) {
+		t.Fatalf("fallback records mutated\nwant: %#v\n got: %#v", records, fallbackRequest.Records)
 	}
 	if result.WriteModeUsed != string(PGVectorMigrationWriteModeBatchUpsert) || result.CopyBatches != 0 || result.BatchUpsertBatches != 1 || result.CopyFallbacks != 1 {
 		t.Fatalf("unexpected fallback write result: %#v", result)
@@ -469,18 +508,14 @@ func TestPGVectorMigrationCopyRowsBuildsMappedRowsConsistentWithUpsertArgs(t *te
 	if len(rows) != 1 {
 		t.Fatalf("expected 1 copy row, got %d", len(rows))
 	}
-	wantArgs, err := pgvectorMigrationMappedArgs(request.Records[0], request)
-	if err != nil {
-		t.Fatalf("pgvectorMigrationMappedArgs() error = %v", err)
+	if len(rows[0]) != 6 {
+		t.Fatalf("copy row column count = %d, want 6", len(rows[0]))
 	}
-	if !reflect.DeepEqual(rows[0], wantArgs) {
-		t.Fatalf("copy row should match mapped upsert args\nwant: %#v\n got: %#v", wantArgs, rows[0])
+	if rows[0][0] != "sku-1" || rows[0][1] != "[0.1,0.2]" {
+		t.Fatalf("copy row should keep id/vector first, got %#v", rows[0][:2])
 	}
-	if rows[0][1] != "[0.1,0.2]" {
-		t.Fatalf("vector literal = %#v, want pgvector upsert literal", rows[0][1])
-	}
-	if rows[0][2] != "First" || rows[0][3] != 9.5 {
-		t.Fatalf("scalar values should come from source fields, got %#v", rows[0][2:4])
+	if rows[0][2] != "First" || rows[0][3] != "9.5" {
+		t.Fatalf("scalar values should be text-compatible for staging COPY, got %#v", rows[0][2:4])
 	}
 	if got, ok := rows[0][4].([]byte); !ok || string(got) != `{"brand":"acme"}` {
 		t.Fatalf("dynamic metadata should be JSONB-compatible bytes, got %#v", rows[0][4])

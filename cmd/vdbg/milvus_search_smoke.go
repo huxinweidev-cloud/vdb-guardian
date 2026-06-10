@@ -5,6 +5,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"regexp"
+	"strings"
 
 	"github.com/h3xwave/vdb-guardian/internal/connectors"
 )
@@ -19,6 +21,45 @@ type searchMilvusOptions struct {
 	ExpandK     int
 	QueryIndex  int
 	Metric      string
+	Filters     map[string]string
+	Partitions  []string
+}
+
+type searchMilvusFilterFlags map[string]string
+
+var searchMilvusPartitionPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+type searchMilvusPartitionFlags []string
+
+func (f *searchMilvusFilterFlags) String() string {
+	return fmt.Sprint(map[string]string(*f))
+}
+
+func (f *searchMilvusFilterFlags) Set(value string) error {
+	key, filterValue, ok := strings.Cut(value, "=")
+	if !ok || key == "" || filterValue == "" {
+		return fmt.Errorf("filter must use key=value syntax")
+	}
+	if *f == nil {
+		*f = searchMilvusFilterFlags{}
+	}
+	if _, exists := (*f)[key]; exists {
+		return fmt.Errorf("duplicate filter key %q", key)
+	}
+	(*f)[key] = filterValue
+	return nil
+}
+
+func (f *searchMilvusPartitionFlags) String() string {
+	return strings.Join([]string(*f), ",")
+}
+
+func (f *searchMilvusPartitionFlags) Set(value string) error {
+	if !searchMilvusPartitionPattern.MatchString(value) {
+		return fmt.Errorf("invalid partition identifier %q", value)
+	}
+	*f = append(*f, value)
+	return nil
 }
 
 type milvusSearchConnector interface {
@@ -80,6 +121,8 @@ func runSearchMilvusWithFactory(ctx context.Context, args []string, factory func
 		QueryVector: query.Vector,
 		TopK:        options.TopK,
 		ExpandK:     options.ExpandK,
+		Filters:     options.Filters,
+		Partitions:  append([]string(nil), options.Partitions...),
 	})
 	if err != nil {
 		return err
@@ -103,6 +146,8 @@ func parseSearchMilvusOptions(args []string) (searchMilvusOptions, error) {
 	flagSet.SetOutput(discardFlagOutput{})
 
 	var options searchMilvusOptions
+	filters := searchMilvusFilterFlags{}
+	partitions := searchMilvusPartitionFlags{}
 	flagSet.StringVar(&options.FixturePath, "fixture", "", "path to a synthetic fixture JSON file")
 	flagSet.StringVar(&options.Address, "address", "", "Milvus gRPC address for search")
 	flagSet.StringVar(&options.Collection, "collection", "items", "Milvus collection to search")
@@ -112,9 +157,13 @@ func parseSearchMilvusOptions(args []string) (searchMilvusOptions, error) {
 	flagSet.IntVar(&options.ExpandK, "expand-k", 5, "expanded result count for boundary smoke checks")
 	flagSet.IntVar(&options.QueryIndex, "query-index", 0, "zero-based fixture query index")
 	flagSet.StringVar(&options.Metric, "metric", connectors.MilvusMetricCosine, "Milvus metric: cosine or l2")
+	flagSet.Var(&filters, "filter", "metadata equality filter in key=value form; repeatable")
+	flagSet.Var(&partitions, "partition", "Milvus partition name to search; repeatable")
 	if err := flagSet.Parse(args); err != nil {
 		return searchMilvusOptions{}, err
 	}
+	options.Filters = map[string]string(filters)
+	options.Partitions = []string(partitions)
 	if options.FixturePath == "" {
 		return searchMilvusOptions{}, errors.New("fixture path is required")
 	}

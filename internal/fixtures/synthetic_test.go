@@ -236,6 +236,64 @@ func TestSyntheticSmallFixtureRemainsBackwardCompatible(t *testing.T) {
 	}
 }
 
+func TestCommittedSyntheticComplexFixtureCoversMappedFieldSmokeContract(t *testing.T) {
+	content, err := os.ReadFile(filepath.Join("..", "..", "testdata", "migration", "synthetic-complex.json"))
+	if err != nil {
+		t.Fatalf("read committed complex fixture: %v", err)
+	}
+	var dataset SyntheticDataset
+	if err := json.Unmarshal(content, &dataset); err != nil {
+		t.Fatalf("decode committed complex fixture: %v", err)
+	}
+	if dataset.Dimension != 8 {
+		t.Fatalf("dimension = %d, want 8", dataset.Dimension)
+	}
+	if len(dataset.Records) < 12 || len(dataset.Records) > 24 {
+		t.Fatalf("record count = %d, want 12..24", len(dataset.Records))
+	}
+	if len(dataset.Queries) < 2 {
+		t.Fatalf("query count = %d, want at least 2", len(dataset.Queries))
+	}
+	seenNullCategory := false
+	seenNestedMetadata := false
+	for index, record := range dataset.Records {
+		if len(record.Vector) != dataset.Dimension {
+			t.Fatalf("record %s vector dimension = %d, want %d", record.ID, len(record.Vector), dataset.Dimension)
+		}
+		if record.Title == nil || record.Price == nil || record.Quantity == nil || record.Active == nil {
+			t.Fatalf("record %s missing typed scalar fields", record.ID)
+		}
+		if record.Category == nil {
+			seenNullCategory = true
+		}
+		if record.DynamicMetadata != nil {
+			if _, ok := record.DynamicMetadata["attributes"].(map[string]any); ok {
+				if _, ok := record.DynamicMetadata["tags"].([]any); ok {
+					if _, ok := record.DynamicMetadata["optional_note"]; ok {
+						seenNestedMetadata = true
+					}
+				}
+			}
+		}
+		if record.Partition == nil {
+			t.Fatalf("record %s missing partition", record.ID)
+		}
+		wantPartition := "tenant_a"
+		if index%2 == 1 {
+			wantPartition = "tenant_b"
+		}
+		if *record.Partition != wantPartition {
+			t.Fatalf("record %s partition = %q, want %q", record.ID, *record.Partition, wantPartition)
+		}
+	}
+	if !seenNullCategory {
+		t.Fatal("expected at least one null category")
+	}
+	if !seenNestedMetadata {
+		t.Fatal("expected nested dynamic metadata with array and null marker")
+	}
+}
+
 func assertApproxUnitVector(t *testing.T, vector []float64) {
 	t.Helper()
 	var sum float64

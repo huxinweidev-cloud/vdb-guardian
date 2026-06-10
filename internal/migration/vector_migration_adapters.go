@@ -20,6 +20,7 @@ type MilvusMigrationReadRequest struct {
 type PGVectorMigrationScalarColumn struct {
 	SourceField  string
 	TargetColumn string
+	TargetType   string
 }
 
 type PGVectorMigrationWriteRequest struct {
@@ -448,7 +449,7 @@ func pgvectorWriteRequestFromMapping(mapping CollectionRecordMapping, records []
 	}
 	request := PGVectorMigrationWriteRequest{Table: mapping.TargetTable, IDColumn: mapping.PrimaryKey.TargetColumn, VectorColumn: mapping.Vector.TargetColumn, WriteMode: PGVectorMigrationWriteModeBatchUpsert, Records: copyVectorMigrationRecords(records)}
 	for _, scalar := range mapping.Scalars {
-		request.ScalarColumns = append(request.ScalarColumns, PGVectorMigrationScalarColumn{SourceField: scalar.SourceField, TargetColumn: scalar.TargetColumn})
+		request.ScalarColumns = append(request.ScalarColumns, PGVectorMigrationScalarColumn{SourceField: scalar.SourceField, TargetColumn: scalar.TargetColumn, TargetType: scalar.TargetType})
 	}
 	if mapping.DynamicMetadata != nil {
 		request.DynamicColumn = mapping.DynamicMetadata.TargetColumn

@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
+	"strings"
 
 	milvusclient "github.com/milvus-io/milvus-sdk-go/v2/client"
 	"github.com/milvus-io/milvus-sdk-go/v2/entity"
@@ -88,14 +91,20 @@ type milvusDB interface {
 	Close() error
 }
 
+type milvusBatchDB interface {
+	SearchBatch(ctx context.Context, requests []milvusSearchRequest) ([][]milvusRawHit, error)
+}
+
 type milvusSearchRequest struct {
-	Collection  string
-	IDField     string
-	VectorField string
-	QueryVector []float64
-	Limit       int
-	Metric      string
-	Params      map[string]string
+	Collection       string
+	IDField          string
+	VectorField      string
+	QueryVector      []float64
+	Limit            int
+	Metric           string
+	Params           map[string]string
+	Partitions       []string
+	FilterExpression string
 }
 
 type milvusRawHit struct {
@@ -110,13 +119,16 @@ type milvusSDKClient interface {
 }
 
 type milvusSDKSearchRequest struct {
-	Collection  string
-	IDField     string
-	VectorField string
-	QueryVector []float32
-	Limit       int
-	Metric      string
-	Params      map[string]string
+	Collection       string
+	IDField          string
+	VectorField      string
+	QueryVector      []float32
+	QueryVectors     [][]float32
+	Limit            int
+	Metric           string
+	Params           map[string]string
+	Partitions       []string
+	FilterExpression string
 }
 
 type milvusSDKSearchResult struct {
@@ -189,40 +201,76 @@ func (db *milvusSDKDB) Count(ctx context.Context, collection string) (int64, err
 }
 
 func (db *milvusSDKDB) Search(ctx context.Context, req milvusSearchRequest) ([]milvusRawHit, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if db.client == nil {
-		return nil, errors.New("milvus client is not connected")
-	}
-	queryVector := make([]float32, len(req.QueryVector))
-	for index, value := range req.QueryVector {
-		queryVector[index] = float32(value)
-	}
-	results, err := db.client.Search(ctx, milvusSDKSearchRequest{
-		Collection:  req.Collection,
-		IDField:     req.IDField,
-		VectorField: req.VectorField,
-		QueryVector: queryVector,
-		Limit:       req.Limit,
-		Metric:      req.Metric,
-		Params:      cloneStringMap(req.Params),
-	})
+	results, err := db.SearchBatch(ctx, []milvusSearchRequest{req})
 	if err != nil {
 		return nil, err
 	}
 	if len(results) != 1 {
 		return nil, fmt.Errorf("expected one milvus result set, got %d", len(results))
 	}
-	result := results[0]
-	if len(result.IDs) != len(result.Scores) {
-		return nil, fmt.Errorf("milvus result ids length %d does not match scores length %d", len(result.IDs), len(result.Scores))
+	return results[0], nil
+}
+
+func (db *milvusSDKDB) SearchBatch(ctx context.Context, requests []milvusSearchRequest) ([][]milvusRawHit, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	hits := make([]milvusRawHit, len(result.IDs))
-	for index, id := range result.IDs {
-		hits[index] = milvusRawHit{ID: id, Score: float64(result.Scores[index])}
+	if db.client == nil {
+		return nil, errors.New("milvus client is not connected")
 	}
-	return hits, nil
+	if len(requests) == 0 {
+		return nil, nil
+	}
+	first := requests[0]
+	queryVectors := make([][]float32, 0, len(requests))
+	for index, req := range requests {
+		if req.Collection != first.Collection || req.IDField != first.IDField || req.VectorField != first.VectorField || req.Limit != first.Limit || req.Metric != first.Metric || req.FilterExpression != first.FilterExpression || !reflect.DeepEqual(req.Params, first.Params) || !reflect.DeepEqual(req.Partitions, first.Partitions) {
+			return nil, fmt.Errorf("milvus batch request %d differs from first request shape", index)
+		}
+		queryVector := make([]float32, len(req.QueryVector))
+		for valueIndex, value := range req.QueryVector {
+			queryVector[valueIndex] = float32(value)
+		}
+		queryVectors = append(queryVectors, queryVector)
+	}
+	results, err := db.client.Search(ctx, milvusSDKSearchRequest{
+		Collection:       first.Collection,
+		IDField:          first.IDField,
+		VectorField:      first.VectorField,
+		QueryVector:      queryVectors[0],
+		QueryVectors:     queryVectors,
+		Limit:            first.Limit,
+		Metric:           first.Metric,
+		Params:           cloneStringMap(first.Params),
+		Partitions:       append([]string(nil), first.Partitions...),
+		FilterExpression: first.FilterExpression,
+	})
+	if err != nil {
+		return nil, err
+	}
+	hitSets, err := milvusRawHitSetsFromSDKResults(results)
+	if err != nil {
+		return nil, err
+	}
+	if len(hitSets) != len(requests) {
+		return nil, fmt.Errorf("milvus search batch returned %d result sets for %d requests", len(hitSets), len(requests))
+	}
+	return hitSets, nil
+}
+
+func milvusRawHitSetsFromSDKResults(results []milvusSDKSearchResult) ([][]milvusRawHit, error) {
+	hitSets := make([][]milvusRawHit, len(results))
+	for resultIndex, result := range results {
+		if len(result.IDs) != len(result.Scores) {
+			return nil, fmt.Errorf("milvus result ids length %d does not match scores length %d", len(result.IDs), len(result.Scores))
+		}
+		hits := make([]milvusRawHit, len(result.IDs))
+		for index, id := range result.IDs {
+			hits[index] = milvusRawHit{ID: id, Score: float64(result.Scores[index])}
+		}
+		hitSets[resultIndex] = hits
+	}
+	return hitSets, nil
 }
 
 func (db *milvusSDKDB) Close() error {
@@ -247,13 +295,20 @@ func (c realMilvusSDKClient) Search(ctx context.Context, req milvusSDKSearchRequ
 	if err != nil {
 		return nil, err
 	}
+	queryVectors := []entity.Vector{entity.FloatVector(req.QueryVector)}
+	if len(req.QueryVectors) > 0 {
+		queryVectors = make([]entity.Vector, 0, len(req.QueryVectors))
+		for _, queryVector := range req.QueryVectors {
+			queryVectors = append(queryVectors, entity.FloatVector(queryVector))
+		}
+	}
 	resultSets, err := c.client.Search(
 		ctx,
 		req.Collection,
-		nil,
-		"",
+		req.Partitions,
+		req.FilterExpression,
 		[]string{req.IDField},
-		[]entity.Vector{entity.FloatVector(req.QueryVector)},
+		queryVectors,
 		req.VectorField,
 		typeMilvusMetric(req.Metric),
 		req.Limit,
@@ -396,34 +451,100 @@ func (c MilvusConnector) Search(ctx context.Context, req SearchRequest) (SearchR
 	if c.db == nil {
 		return SearchResponse{}, errors.New("milvus adapter is not configured")
 	}
-	if err := validateMilvusSearchRequest(req); err != nil {
-		return SearchResponse{}, err
-	}
-	collection, err := c.collectionForRequest(req.Collection)
+	adapterReq, err := c.milvusSearchRequest(req)
 	if err != nil {
 		return SearchResponse{}, err
 	}
-	rawHits, err := c.db.Search(ctx, milvusSearchRequest{
-		Collection:  collection,
-		IDField:     c.config.IDField,
-		VectorField: c.config.VectorField,
-		QueryVector: append([]float64(nil), req.QueryVector...),
-		Limit:       req.ExpandK,
-		Metric:      c.config.Metric,
-		Params:      cloneStringMap(req.Params),
-	})
+	rawHits, err := c.db.Search(ctx, adapterReq)
 	if err != nil {
 		return SearchResponse{}, fmt.Errorf("milvus search: %w", err)
 	}
+	return c.searchResponseFromRawHits(rawHits), nil
+}
+
+// SearchBatch executes normalized vector searches while preserving request order.
+func (c MilvusConnector) SearchBatch(ctx context.Context, requests []SearchRequest) ([]SearchResponse, error) {
+	if c.db == nil {
+		return nil, errors.New("milvus adapter is not configured")
+	}
+	adapterRequests := make([]milvusSearchRequest, len(requests))
+	for index, req := range requests {
+		adapterReq, err := c.milvusSearchRequest(req)
+		if err != nil {
+			return nil, fmt.Errorf("milvus search request %d: %w", index, err)
+		}
+		adapterRequests[index] = adapterReq
+	}
+	if batchDB, ok := c.db.(milvusBatchDB); ok && milvusSearchRequestsBatchCompatible(adapterRequests) {
+		rawHitsByRequest, err := batchDB.SearchBatch(ctx, adapterRequests)
+		if err != nil {
+			return nil, fmt.Errorf("milvus search batch: %w", err)
+		}
+		if len(rawHitsByRequest) != len(adapterRequests) {
+			return nil, fmt.Errorf("milvus search batch returned %d responses for %d requests", len(rawHitsByRequest), len(adapterRequests))
+		}
+		responses := make([]SearchResponse, len(rawHitsByRequest))
+		for index, rawHits := range rawHitsByRequest {
+			responses[index] = c.searchResponseFromRawHits(rawHits)
+		}
+		return responses, nil
+	}
+	responses := make([]SearchResponse, len(adapterRequests))
+	for index, adapterReq := range adapterRequests {
+		rawHits, err := c.db.Search(ctx, adapterReq)
+		if err != nil {
+			return nil, fmt.Errorf("milvus search %d: %w", index, err)
+		}
+		responses[index] = c.searchResponseFromRawHits(rawHits)
+	}
+	return responses, nil
+}
+
+// Close releases the underlying Milvus adapter when one is configured.
+func (c MilvusConnector) milvusSearchRequest(req SearchRequest) (milvusSearchRequest, error) {
+	if err := validateMilvusSearchRequest(req); err != nil {
+		return milvusSearchRequest{}, err
+	}
+	filterExpression, err := buildMilvusFilterExpression(req.Filters)
+	if err != nil {
+		return milvusSearchRequest{}, err
+	}
+	collection, err := c.collectionForRequest(req.Collection)
+	if err != nil {
+		return milvusSearchRequest{}, err
+	}
+	return milvusSearchRequest{
+		Collection:       collection,
+		IDField:          c.config.IDField,
+		VectorField:      c.config.VectorField,
+		QueryVector:      append([]float64(nil), req.QueryVector...),
+		Limit:            req.ExpandK,
+		Metric:           c.config.Metric,
+		Params:           cloneStringMap(req.Params),
+		Partitions:       append([]string(nil), req.Partitions...),
+		FilterExpression: filterExpression,
+	}, nil
+}
+
+func (c MilvusConnector) searchResponseFromRawHits(rawHits []milvusRawHit) SearchResponse {
 	hits := make([]SearchHit, len(rawHits))
 	for index, rawHit := range rawHits {
-		hits[index] = SearchHit{
-			ID:    rawHit.ID,
-			Rank:  index + 1,
-			Score: c.normalizeScore(rawHit.Score),
+		hits[index] = SearchHit{ID: rawHit.ID, Rank: index + 1, Score: c.normalizeScore(rawHit.Score)}
+	}
+	return SearchResponse{Hits: hits}
+}
+
+func milvusSearchRequestsBatchCompatible(requests []milvusSearchRequest) bool {
+	if len(requests) <= 1 {
+		return true
+	}
+	first := requests[0]
+	for _, req := range requests[1:] {
+		if req.Collection != first.Collection || req.IDField != first.IDField || req.VectorField != first.VectorField || req.Limit != first.Limit || req.Metric != first.Metric || req.FilterExpression != first.FilterExpression || !reflect.DeepEqual(req.Params, first.Params) || !reflect.DeepEqual(req.Partitions, first.Partitions) {
+			return false
 		}
 	}
-	return SearchResponse{Hits: hits}, nil
+	return true
 }
 
 // Close releases the underlying Milvus adapter when one is configured.
@@ -487,6 +608,11 @@ func validateMilvusSearchRequest(req SearchRequest) error {
 	if req.ExpandK < req.TopK {
 		return errors.New("milvus expandK must be greater than or equal to topK")
 	}
+	for _, partition := range req.Partitions {
+		if err := validateMilvusIdentifier("partition", partition); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -513,6 +639,36 @@ func validateMilvusIdentifier(label string, value string) error {
 		return fmt.Errorf("invalid milvus %s identifier %q", label, value)
 	}
 	return nil
+}
+
+func buildMilvusFilterExpression(filters map[string]string) (string, error) {
+	if len(filters) == 0 {
+		return "", nil
+	}
+	keys := make([]string, 0, len(filters))
+	for key, value := range filters {
+		if err := validateMilvusIdentifier("filter key", key); err != nil {
+			return "", err
+		}
+		if value == "" {
+			return "", fmt.Errorf("invalid milvus filter value for %q", key)
+		}
+		if strings.Contains(value, "||") || strings.Contains(value, "&&") {
+			return "", fmt.Errorf("unsupported milvus filter value for %q", key)
+		}
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		parts = append(parts, fmt.Sprintf(`%s == "%s"`, key, escapeMilvusStringLiteral(filters[key])))
+	}
+	return strings.Join(parts, " && "), nil
+}
+
+func escapeMilvusStringLiteral(value string) string {
+	value = strings.ReplaceAll(value, `\`, `\\`)
+	return strings.ReplaceAll(value, `"`, `\"`)
 }
 
 func cloneStringMap(input map[string]string) map[string]string {

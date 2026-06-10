@@ -23,6 +23,10 @@ func TestParseSearchMilvusOptions(t *testing.T) {
 		"--expand-k", "5",
 		"--query-index", "2",
 		"--metric", "l2",
+		"--filter", "tenant=acme",
+		"--filter", "doc_type=policy",
+		"--partition", "tenant_acme",
+		"--partition", "tenant_beta",
 	})
 	if err != nil {
 		t.Fatalf("parseSearchMilvusOptions returned error: %v", err)
@@ -45,6 +49,12 @@ func TestParseSearchMilvusOptions(t *testing.T) {
 	if options.Metric != connectors.MilvusMetricL2 {
 		t.Fatalf("unexpected metric: %s", options.Metric)
 	}
+	if options.Filters["tenant"] != "acme" || options.Filters["doc_type"] != "policy" {
+		t.Fatalf("unexpected filters: %#v", options.Filters)
+	}
+	if !equalStrings(options.Partitions, []string{"tenant_acme", "tenant_beta"}) {
+		t.Fatalf("unexpected partitions: %#v", options.Partitions)
+	}
 }
 
 func TestParseSearchMilvusOptionsRejectsInvalidInput(t *testing.T) {
@@ -59,6 +69,8 @@ func TestParseSearchMilvusOptionsRejectsInvalidInput(t *testing.T) {
 		{name: "expand below top k", args: []string{"--fixture", "fixture.json", "--address", "localhost:19530", "--top-k", "5", "--expand-k", "4"}, want: "expand-k"},
 		{name: "negative query index", args: []string{"--fixture", "fixture.json", "--address", "localhost:19530", "--query-index", "-1"}, want: "query-index"},
 		{name: "unsupported metric", args: []string{"--fixture", "fixture.json", "--address", "localhost:19530", "--metric", "dot"}, want: "metric"},
+		{name: "malformed filter", args: []string{"--fixture", "fixture.json", "--address", "localhost:19530", "--filter", "tenant"}, want: "filter"},
+		{name: "invalid partition", args: []string{"--fixture", "fixture.json", "--address", "localhost:19530", "--partition", "bad-name"}, want: "partition"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -91,6 +103,9 @@ func TestRunSearchMilvusWithInjectedConnector(t *testing.T) {
 		"--top-k", "1",
 		"--expand-k", "2",
 		"--query-index", "0",
+		"--filter", "tenant=acme",
+		"--partition", "tenant_acme",
+		"--partition", "tenant_beta",
 	}, fake.newConnector)
 	if err != nil {
 		t.Fatalf("runSearchMilvusWithFactory returned error: %v", err)
@@ -115,6 +130,12 @@ func TestRunSearchMilvusWithInjectedConnector(t *testing.T) {
 	}
 	if len(fake.searchReq.QueryVector) != 3 || fake.searchReq.QueryVector[0] != 0.7 {
 		t.Fatalf("unexpected query vector: %#v", fake.searchReq.QueryVector)
+	}
+	if fake.searchReq.Filters["tenant"] != "acme" {
+		t.Fatalf("unexpected filters: %#v", fake.searchReq.Filters)
+	}
+	if !equalStrings(fake.searchReq.Partitions, []string{"tenant_acme", "tenant_beta"}) {
+		t.Fatalf("unexpected partitions: %#v", fake.searchReq.Partitions)
 	}
 }
 

@@ -150,6 +150,8 @@ Migration report 会包含这些写入指标：
 
 `write_mode_requested` 是 CLI 请求的模式。`write_mode_used` 是实际模式的聚合值：所有 completed batch 都走 COPY 时为 `copy`，都走 batch upsert 时为 `batch-upsert`，同时使用两条路径时为 `mixed`（例如发生 fallback 的 `auto` 运行）。`copy_batches`、`batch_upsert_batches` 和 `copy_fallbacks` 分别统计 completed batch 的写入路径和可恢复 auto fallback 次数。
 
+本地真实服务覆盖中，保留快速的 `make smoke-migration-copy` 作为小型 `id + vector` fixture 的 COPY gate；当修改 mapped scalar、dynamic metadata、partition metadata、renamed mapping、COPY、full-record compare 或 target reconciliation 行为时，运行 opt-in 的 `make smoke-migration-copy-complex` gate。复杂 smoke 使用 `testdata/migration/synthetic-complex.json` 和一次性 `deployments/docker-compose.migration.yml` 栈，默认本地端口 `19530` 与 `15432`，日志中连接信息脱敏，保留 `/tmp` artifacts，检查 `0600` artifact 权限，并扫描生成 artifact 中的 secret。不要将它指向生产数据库；它也有意不纳入普通 `make test`。
+
 ## 必填标志 (Required flags)
 
 - `--milvus-address`: Milvus gRPC 终端点，例如 `localhost:19530`。

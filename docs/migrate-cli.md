@@ -150,6 +150,8 @@ The migration report includes these write metrics:
 
 `write_mode_requested` is the requested CLI mode. `write_mode_used` is the aggregate actual mode: `copy` when all completed batches used COPY, `batch-upsert` when all completed batches used batch upsert, and `mixed` when a run used both paths, such as an `auto` run with fallback. `copy_batches`, `batch_upsert_batches`, and `copy_fallbacks` count completed batch write paths and recoverable auto fallbacks.
 
+For local real-service coverage, keep the fast `make smoke-migration-copy` gate on the small `id + vector` fixture and run the opt-in `make smoke-migration-copy-complex` gate when changing mapped scalar, dynamic metadata, partition metadata, renamed mapping, COPY, full-record compare, or target reconciliation behavior. The complex smoke uses `testdata/migration/synthetic-complex.json` against the disposable `deployments/docker-compose.migration.yml` stack, default local ports `19530` and `15432`, redacted connection logging, retained `/tmp` artifacts, `0600` artifact checks, and generated-artifact secret scanning. It must not be pointed at production databases and is intentionally excluded from ordinary `make test`.
+
 ## Required flags
 
 - `--milvus-address`: Milvus gRPC endpoint, for example `localhost:19530`.
