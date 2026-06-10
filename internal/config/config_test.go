@@ -12,6 +12,9 @@ runtime:
   artifact_store:
     type: local
     path: ./artifacts
+  job_store:
+    type: sqlite
+    path: ./.vdb-guardian/jobs.sqlite
 source:
   type: milvus
   address: localhost:19530
@@ -55,6 +58,15 @@ func TestLoadReaderParsesValidConfig(t *testing.T) {
 	}
 	if cfg.Target.Type != "pgvector" {
 		t.Fatalf("expected target type pgvector, got %q", cfg.Target.Type)
+	}
+	if cfg.Runtime.ArtifactStore.Type != "local" {
+		t.Fatalf("expected artifact store type local, got %q", cfg.Runtime.ArtifactStore.Type)
+	}
+	if cfg.Runtime.JobStore.Type != "sqlite" {
+		t.Fatalf("expected job store type sqlite, got %q", cfg.Runtime.JobStore.Type)
+	}
+	if cfg.Runtime.JobStore.Path != "./.vdb-guardian/jobs.sqlite" {
+		t.Fatalf("expected job store path ./.vdb-guardian/jobs.sqlite, got %q", cfg.Runtime.JobStore.Path)
 	}
 	if cfg.Query.TopK != 10 || cfg.Query.ExpandK != 20 {
 		t.Fatalf("expected top_k=10 and expand_k=20, got top_k=%d expand_k=%d", cfg.Query.TopK, cfg.Query.ExpandK)
@@ -135,6 +147,51 @@ func TestConfigValidateRejectsUnsupportedReportFormat(t *testing.T) {
 
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "report.formats") {
 		t.Fatalf("expected unsupported report format error, got %v", err)
+	}
+}
+
+func TestJobStoreConfigAllowsEmptyForBackwardCompatibility(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Runtime.JobStore = JobStoreConfig{}
+
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected empty job store settings to remain backward compatible: %v", err)
+	}
+}
+
+func TestJobStoreConfigAcceptsSQLiteWithPath(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Runtime.JobStore = JobStoreConfig{Type: "sqlite", Path: "./.vdb-guardian/jobs.sqlite"}
+
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected sqlite job store with path to validate: %v", err)
+	}
+}
+
+func TestJobStoreConfigRejectsUnsupportedType(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Runtime.JobStore = JobStoreConfig{Type: "postgres", Path: "postgresql://postgres:[REDACTED]@localhost/jobs"}
+
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "runtime.job_store.type") {
+		t.Fatalf("expected unsupported job store type error, got %v", err)
+	}
+}
+
+func TestJobStoreConfigRejectsSQLiteWithoutPath(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Runtime.JobStore = JobStoreConfig{Type: "sqlite"}
+
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "runtime.job_store.path") {
+		t.Fatalf("expected sqlite job store path error, got %v", err)
+	}
+}
+
+func TestJobStoreConfigRejectsPersistencePathWithoutFileName(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Runtime.JobStore = JobStoreConfig{Type: "sqlite", Path: "./.vdb-guardian/"}
+
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "runtime.job_store.path") {
+		t.Fatalf("expected sqlite job store file path error, got %v", err)
 	}
 }
 
