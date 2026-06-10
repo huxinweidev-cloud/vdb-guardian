@@ -1,0 +1,13 @@
+{
+  "queries": [
+    {
+      "query_id": "q-1",
+      "hits": [
+        {"id": "a", "rank": 1, "score": 0.99},
+        {"id": "b", "rank": 2, "score": 0.95},
+        {"id": "c", "rank": 3, "score": 0.90},
+        {"id": "d", "rank": 4, "score": 0.85}
+      ]
+    }
+  ]
+}

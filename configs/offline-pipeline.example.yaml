@@ -1,0 +1,39 @@
+# Local memory-fixture example for `vdbg run-offline-pipeline`.
+# This file contains no real credentials or customer data.
+job:
+  name: offline pipeline example
+
+runtime:
+  artifact_store:
+    type: local
+    path: ./artifacts/offline-pipeline-example
+
+source:
+  type: memory
+  params:
+    fixture: ./testdata/offline/source-hits.json
+
+target:
+  type: memory
+  params:
+    fixture: ./testdata/offline/target-hits.json
+
+query:
+  top_k: 3
+  expand_k: 4
+  sample_size: 1
+  offline_query_ids:
+    - q-1
+  filters:
+    enabled: false
+
+fingerprint:
+  boundary:
+    rank_before_k: 1
+    delta: 0.03
+  weights:
+    stable_diff: 1
+
+report:
+  formats:
+    - json

@@ -28,6 +28,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "run-offline-pipeline" {
+		if err := runOfflinePipelineCommand(context.Background(), os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "run-offline-pipeline failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "generate-synthetic-fixture" {
 		if err := runGenerateSyntheticFixture(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "generate-synthetic-fixture failed: %v\n", err)
@@ -165,6 +172,20 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "apply-pgvector-schema" {
 		if err := runApplyPGVectorSchemaCommand(context.Background(), os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "apply-pgvector-schema failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "plan-artifact-retention" {
+		if err := runPlanArtifactRetentionCommand(context.Background(), os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "plan-artifact-retention failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "cleanup-artifacts" {
+		if err := runCleanupArtifactsCommand(context.Background(), os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "cleanup-artifacts failed: %v\n", err)
 			os.Exit(1)
 		}
 		return
