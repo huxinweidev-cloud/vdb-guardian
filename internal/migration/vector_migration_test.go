@@ -328,6 +328,159 @@ func TestVectorMigrationWriteResultAddPreservesSingleAndEmptyWriteModes(t *testi
 	}
 }
 
+func TestVectorMigrationRunnerRecordsBatchBoundaryRecordIDsInCheckpoints(t *testing.T) {
+	source := &fakeVectorMigrationSource{records: []VectorMigrationRecord{
+		{ID: "vec-1", Vector: []float64{1, 1, 1}},
+		{ID: "vec-2", Vector: []float64{2, 2, 2}},
+		{ID: "vec-3", Vector: []float64{3, 3, 3}},
+		{ID: "vec-4", Vector: []float64{4, 4, 4}},
+		{ID: "vec-5", Vector: []float64{5, 5, 5}},
+	}}
+	store := &fakeVectorMigrationCheckpointStore{}
+	runner, err := NewVectorMigrationRunnerWithCheckpointStore(VectorMigrationConfig{SourceCollection: "items", TargetTable: "items_copy", Dimension: 3, BatchSize: 2, CheckpointPath: "/tmp/checkpoint.json"}, source, &fakeVectorMigrationTarget{}, store)
+	if err != nil {
+		t.Fatalf("NewVectorMigrationRunnerWithCheckpointStore returned error: %v", err)
+	}
+
+	if _, err := runner.Migrate(context.Background()); err != nil {
+		t.Fatalf("Migrate returned error: %v", err)
+	}
+	last := store.checkpoints[len(store.checkpoints)-1]
+	if len(last.CompletedBatches) != 3 {
+		t.Fatalf("completed batches = %d, want 3", len(last.CompletedBatches))
+	}
+	wantBoundaries := []struct{ first, last string }{
+		{"vec-1", "vec-2"},
+		{"vec-3", "vec-4"},
+		{"vec-5", "vec-5"},
+	}
+	for index, want := range wantBoundaries {
+		batch := last.CompletedBatches[index]
+		if batch.FirstRecordID != want.first || batch.LastRecordID != want.last {
+			t.Fatalf("batch %d boundary ids = [%q..%q], want [%q..%q]", index, batch.FirstRecordID, batch.LastRecordID, want.first, want.last)
+		}
+	}
+}
+
+func TestVectorMigrationRunnerRecordsBatchBoundaryRecordIDsInFailedCheckpoints(t *testing.T) {
+	source := &fakeVectorMigrationSource{records: []VectorMigrationRecord{
+		{ID: "vec-1", Vector: []float64{1, 1, 1}},
+		{ID: "vec-2", Vector: []float64{2, 2, 2}},
+		{ID: "vec-3", Vector: []float64{3, 3, 3}},
+	}}
+	store := &fakeVectorMigrationCheckpointStore{}
+	runner, err := NewVectorMigrationRunnerWithCheckpointStore(VectorMigrationConfig{SourceCollection: "items", TargetTable: "items_copy", Dimension: 3, BatchSize: 2, CheckpointPath: "/tmp/checkpoint.json"}, source, &fakeVectorMigrationTarget{failOnCall: 2}, store)
+	if err != nil {
+		t.Fatalf("NewVectorMigrationRunnerWithCheckpointStore returned error: %v", err)
+	}
+
+	if _, err := runner.Migrate(context.Background()); err == nil {
+		t.Fatal("expected write failure")
+	}
+	failed := store.checkpoints[len(store.checkpoints)-1]
+	if len(failed.FailedBatches) != 1 || failed.FailedBatches[0].FirstRecordID != "vec-3" || failed.FailedBatches[0].LastRecordID != "vec-3" {
+		t.Fatalf("expected failed batch to carry boundary record ids, got %+v", failed.FailedBatches)
+	}
+}
+
+func TestVectorMigrationRunnerResumeRejectsDriftedSourceReadOrder(t *testing.T) {
+	source := &fakeVectorMigrationSource{records: []VectorMigrationRecord{
+		{ID: "vec-2", Vector: []float64{2, 2, 2}},
+		{ID: "vec-1", Vector: []float64{1, 1, 1}},
+		{ID: "vec-3", Vector: []float64{3, 3, 3}},
+		{ID: "vec-4", Vector: []float64{4, 4, 4}},
+		{ID: "vec-5", Vector: []float64{5, 5, 5}},
+	}}
+	target := &fakeVectorMigrationTarget{}
+	checkpoint := BuildVectorMigrationCheckpoint(VectorMigrationCheckpointInput{Status: VectorMigrationCheckpointStatusFailed, SourceCollection: "items", TargetTable: "items_copy", Dimension: 3, BatchSize: 2, RecordsRead: 5, RecordsWritten: 2, CompletedBatches: []VectorMigrationCheckpointBatch{{Index: 0, Start: 0, End: 2, FirstRecordID: "vec-1", LastRecordID: "vec-2", RecordsWritten: 2}}, Resume: VectorMigrationCheckpointResume{NextBatchIndex: 1, NextRecordOffset: 2}})
+	runner, err := NewVectorMigrationRunnerWithCheckpointStore(VectorMigrationConfig{SourceCollection: "items", TargetTable: "items_copy", Dimension: 3, BatchSize: 2, ResumeCheckpoint: &checkpoint, CheckpointPath: "/tmp/checkpoint.json"}, source, target, &fakeVectorMigrationCheckpointStore{})
+	if err != nil {
+		t.Fatalf("NewVectorMigrationRunnerWithCheckpointStore returned error: %v", err)
+	}
+
+	_, err = runner.Migrate(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "source read order drifted since checkpoint was taken") {
+		t.Fatalf("expected drifted source order to abort resume, got %v", err)
+	}
+	if len(target.records) != 0 {
+		t.Fatalf("drifted resume must not write records, got %#v", target.records)
+	}
+}
+
+func TestVectorMigrationRunnerResumeRejectsCheckpointWithoutRecordIdentityFields(t *testing.T) {
+	source := &fakeVectorMigrationSource{records: []VectorMigrationRecord{
+		{ID: "vec-1", Vector: []float64{1, 1, 1}},
+		{ID: "vec-2", Vector: []float64{2, 2, 2}},
+		{ID: "vec-3", Vector: []float64{3, 3, 3}},
+	}}
+	target := &fakeVectorMigrationTarget{}
+	checkpoint := BuildVectorMigrationCheckpoint(VectorMigrationCheckpointInput{Status: VectorMigrationCheckpointStatusFailed, SourceCollection: "items", TargetTable: "items_copy", Dimension: 3, BatchSize: 2, RecordsRead: 3, RecordsWritten: 2, CompletedBatches: []VectorMigrationCheckpointBatch{{Index: 0, Start: 0, End: 2, RecordsWritten: 2}}, Resume: VectorMigrationCheckpointResume{NextBatchIndex: 1, NextRecordOffset: 2}})
+	runner, err := NewVectorMigrationRunnerWithCheckpointStore(VectorMigrationConfig{SourceCollection: "items", TargetTable: "items_copy", Dimension: 3, BatchSize: 2, ResumeCheckpoint: &checkpoint, CheckpointPath: "/tmp/checkpoint.json"}, source, target, &fakeVectorMigrationCheckpointStore{})
+	if err != nil {
+		t.Fatalf("NewVectorMigrationRunnerWithCheckpointStore returned error: %v", err)
+	}
+
+	_, err = runner.Migrate(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "lacks record identity fields, rerun full migration") {
+		t.Fatalf("expected legacy checkpoint without record identity to be rejected, got %v", err)
+	}
+	if len(target.records) != 0 {
+		t.Fatalf("legacy checkpoint resume must not write records, got %#v", target.records)
+	}
+}
+
+func TestVectorMigrationRunnerResumeRejectsCheckpointWithNonContiguousCoverage(t *testing.T) {
+	records := []VectorMigrationRecord{
+		{ID: "vec-1", Vector: []float64{1, 1, 1}},
+		{ID: "vec-2", Vector: []float64{2, 2, 2}},
+		{ID: "vec-3", Vector: []float64{3, 3, 3}},
+		{ID: "vec-4", Vector: []float64{4, 4, 4}},
+		{ID: "vec-5", Vector: []float64{5, 5, 5}},
+		{ID: "vec-6", Vector: []float64{6, 6, 6}},
+	}
+	testCases := []struct {
+		name             string
+		completedBatches []VectorMigrationCheckpointBatch
+		recordsWritten   int
+	}{
+		{
+			name: "gap between completed batches skips records silently",
+			completedBatches: []VectorMigrationCheckpointBatch{
+				{Index: 0, Start: 0, End: 2, FirstRecordID: "vec-1", LastRecordID: "vec-2", RecordsWritten: 2},
+				{Index: 2, Start: 4, End: 6, FirstRecordID: "vec-5", LastRecordID: "vec-6", RecordsWritten: 2},
+			},
+			recordsWritten: 4,
+		},
+		{
+			name: "overlapping completed batches corrupt offset accounting",
+			completedBatches: []VectorMigrationCheckpointBatch{
+				{Index: 0, Start: 0, End: 4, FirstRecordID: "vec-1", LastRecordID: "vec-4", RecordsWritten: 4},
+				{Index: 1, Start: 2, End: 6, FirstRecordID: "vec-3", LastRecordID: "vec-6", RecordsWritten: 0},
+			},
+			recordsWritten: 4,
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			source := &fakeVectorMigrationSource{records: append([]VectorMigrationRecord(nil), records...)}
+			target := &fakeVectorMigrationTarget{}
+			checkpoint := BuildVectorMigrationCheckpoint(VectorMigrationCheckpointInput{Status: VectorMigrationCheckpointStatusFailed, SourceCollection: "items", TargetTable: "items_copy", Dimension: 3, BatchSize: 2, RecordsRead: 6, RecordsWritten: testCase.recordsWritten, CompletedBatches: testCase.completedBatches, Resume: VectorMigrationCheckpointResume{NextBatchIndex: 3, NextRecordOffset: 6}})
+			runner, err := NewVectorMigrationRunnerWithCheckpointStore(VectorMigrationConfig{SourceCollection: "items", TargetTable: "items_copy", Dimension: 3, BatchSize: 2, ResumeCheckpoint: &checkpoint, CheckpointPath: "/tmp/checkpoint.json"}, source, target, &fakeVectorMigrationCheckpointStore{})
+			if err != nil {
+				t.Fatalf("NewVectorMigrationRunnerWithCheckpointStore returned error: %v", err)
+			}
+
+			_, err = runner.Migrate(context.Background())
+			if err == nil || !strings.Contains(err.Error(), "do not contiguously cover") {
+				t.Fatalf("expected non-contiguous completed batch coverage to abort resume, got %v", err)
+			}
+			if len(target.records) != 0 {
+				t.Fatalf("non-contiguous resume must not write records, got %#v", target.records)
+			}
+		})
+	}
+}
+
 func TestVectorMigrationRunnerResumeSkipsCompletedRecords(t *testing.T) {
 	source := &fakeVectorMigrationSource{records: []VectorMigrationRecord{
 		{ID: "vec-1", Vector: []float64{1, 1, 1}},
@@ -338,7 +491,7 @@ func TestVectorMigrationRunnerResumeSkipsCompletedRecords(t *testing.T) {
 	}}
 	target := &fakeVectorMigrationTarget{}
 	store := &fakeVectorMigrationCheckpointStore{}
-	checkpoint := BuildVectorMigrationCheckpoint(VectorMigrationCheckpointInput{Status: VectorMigrationCheckpointStatusFailed, SourceCollection: "items", TargetTable: "items_copy", Dimension: 3, BatchSize: 2, RecordsRead: 5, RecordsWritten: 2, CompletedBatches: []VectorMigrationCheckpointBatch{{Index: 0, Start: 0, End: 2, RecordsWritten: 2}}, Resume: VectorMigrationCheckpointResume{NextBatchIndex: 1, NextRecordOffset: 2}})
+	checkpoint := BuildVectorMigrationCheckpoint(VectorMigrationCheckpointInput{Status: VectorMigrationCheckpointStatusFailed, SourceCollection: "items", TargetTable: "items_copy", Dimension: 3, BatchSize: 2, RecordsRead: 5, RecordsWritten: 2, CompletedBatches: []VectorMigrationCheckpointBatch{{Index: 0, Start: 0, End: 2, FirstRecordID: "vec-1", LastRecordID: "vec-2", RecordsWritten: 2}}, Resume: VectorMigrationCheckpointResume{NextBatchIndex: 1, NextRecordOffset: 2}})
 	runner, err := NewVectorMigrationRunnerWithCheckpointStore(VectorMigrationConfig{SourceCollection: "items", TargetTable: "items_copy", Dimension: 3, BatchSize: 2, ResumeCheckpoint: &checkpoint, CheckpointPath: "/tmp/checkpoint.json"}, source, target, store)
 	if err != nil {
 		t.Fatalf("NewVectorMigrationRunnerWithCheckpointStore returned error: %v", err)

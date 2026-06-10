@@ -137,7 +137,7 @@ func TestParseMigrateOptionsWithCheckpointAndResume(t *testing.T) {
 func TestRunMigrateLoadsAndValidatesResumeCheckpoint(t *testing.T) {
 	dir := t.TempDir()
 	checkpointPath := filepath.Join(dir, "checkpoint.json")
-	checkpoint := migration.BuildVectorMigrationCheckpoint(migration.VectorMigrationCheckpointInput{Status: migration.VectorMigrationCheckpointStatusFailed, SourceCollection: "items", TargetTable: "items", Dimension: 8, BatchSize: 100, RecordsRead: 100, RecordsWritten: 100, CompletedBatches: []migration.VectorMigrationCheckpointBatch{{Index: 0, Start: 0, End: 100, RecordsWritten: 100}}, Resume: migration.VectorMigrationCheckpointResume{NextBatchIndex: 1, NextRecordOffset: 100}})
+	checkpoint := migration.BuildVectorMigrationCheckpoint(migration.VectorMigrationCheckpointInput{Status: migration.VectorMigrationCheckpointStatusFailed, SourceCollection: "items", TargetTable: "items", Dimension: 8, BatchSize: 100, RecordsRead: 100, RecordsWritten: 100, CompletedBatches: []migration.VectorMigrationCheckpointBatch{{Index: 0, Start: 0, End: 100, FirstRecordID: "vec-1", LastRecordID: "vec-100", RecordsWritten: 100}}, Resume: migration.VectorMigrationCheckpointResume{NextBatchIndex: 1, NextRecordOffset: 100}})
 	if err := migration.WriteVectorMigrationCheckpoint(checkpointPath, checkpoint); err != nil {
 		t.Fatalf("write checkpoint fixture: %v", err)
 	}

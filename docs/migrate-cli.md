@@ -109,6 +109,8 @@ go run ./cmd/vdbg migrate \
 
 If `--resume-from` is supplied without `--checkpoint-path`, the command writes updated progress back to the same checkpoint file. Resume validation fails closed when the checkpoint source collection, target table, dimension, batch size, schema-plan fingerprint, record-mapping fingerprint, or status is unsafe. Completed checkpoints are not accepted for resume.
 
+Resume validation also checks record identity. Every completed batch in the checkpoint pins its boundary record IDs (`first_record_id`/`last_record_id`), and before any batch is skipped the command re-reads the source and verifies those IDs still match the records at the same offsets, so a reordered source read stream cannot be silently re-sliced. Breaking change: legacy checkpoints written before these record identity fields existed are rejected for resume, because they cannot prove the resume slice still matches the originally written records; rerun a full migration to produce a fresh checkpoint instead of resuming from the legacy artifact.
+
 Checkpoint files are written with `0600` permissions. They contain non-secret migration identity, record counts, completed/failed batch ranges, and resume offsets. They never contain PostgreSQL connection URLs, credentials, tokens, raw vectors, or row payloads.
 
 MVP limitation: the source Milvus reader still loads the source result set before pgvector batch writes. Checkpointing currently protects target write batch progress and resume offset; source cursor/page-level streaming remains future work.

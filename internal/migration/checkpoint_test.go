@@ -19,7 +19,7 @@ func TestBuildVectorMigrationCheckpoint(t *testing.T) {
 		BatchSize:        100,
 		RecordsRead:      250,
 		RecordsWritten:   200,
-		CompletedBatches: []VectorMigrationCheckpointBatch{{Index: 0, Start: 0, End: 100, RecordsWritten: 100}},
+		CompletedBatches: []VectorMigrationCheckpointBatch{{Index: 0, Start: 0, End: 100, FirstRecordID: "vec-1", LastRecordID: "vec-100", RecordsWritten: 100}},
 		FailedBatches:    []VectorMigrationCheckpointBatch{{Index: 2, Start: 200, End: 250, Error: "write target records: boom"}},
 		Resume: VectorMigrationCheckpointResume{
 			NextBatchIndex:           2,
@@ -48,6 +48,9 @@ func TestBuildVectorMigrationCheckpoint(t *testing.T) {
 	}
 	if len(checkpoint.CompletedBatches) != 1 || checkpoint.CompletedBatches[0].RecordsWritten != 100 {
 		t.Fatalf("unexpected completed batches: %+v", checkpoint.CompletedBatches)
+	}
+	if checkpoint.CompletedBatches[0].FirstRecordID != "vec-1" || checkpoint.CompletedBatches[0].LastRecordID != "vec-100" {
+		t.Fatalf("expected boundary record identity to be preserved, got %+v", checkpoint.CompletedBatches[0])
 	}
 	if len(checkpoint.FailedBatches) != 1 || checkpoint.FailedBatches[0].Error == "" {
 		t.Fatalf("unexpected failed batches: %+v", checkpoint.FailedBatches)
@@ -101,7 +104,7 @@ func TestReadVectorMigrationCheckpointAndValidateResume(t *testing.T) {
 		BatchSize:        100,
 		RecordsRead:      500,
 		RecordsWritten:   200,
-		CompletedBatches: []VectorMigrationCheckpointBatch{{Index: 0, Start: 0, End: 100, RecordsWritten: 100}, {Index: 1, Start: 100, End: 200, RecordsWritten: 100}},
+		CompletedBatches: []VectorMigrationCheckpointBatch{{Index: 0, Start: 0, End: 100, FirstRecordID: "vec-1", LastRecordID: "vec-100", RecordsWritten: 100}, {Index: 1, Start: 100, End: 200, FirstRecordID: "vec-101", LastRecordID: "vec-200", RecordsWritten: 100}},
 		Resume: VectorMigrationCheckpointResume{
 			NextBatchIndex:           2,
 			NextRecordOffset:         200,
@@ -141,7 +144,7 @@ func TestValidateVectorMigrationResumeRejectsUnsafeMismatches(t *testing.T) {
 		BatchSize:        100,
 		RecordsRead:      200,
 		RecordsWritten:   100,
-		CompletedBatches: []VectorMigrationCheckpointBatch{{Index: 0, Start: 0, End: 100, RecordsWritten: 100}},
+		CompletedBatches: []VectorMigrationCheckpointBatch{{Index: 0, Start: 0, End: 100, FirstRecordID: "vec-1", LastRecordID: "vec-100", RecordsWritten: 100}},
 		Resume: VectorMigrationCheckpointResume{
 			NextBatchIndex:           1,
 			NextRecordOffset:         100,
@@ -190,6 +193,33 @@ func TestValidateVectorMigrationResumeRejectsUnsafeMismatches(t *testing.T) {
 	}
 }
 
+func TestValidateVectorMigrationResumeRejectsCheckpointWithoutRecordIdentity(t *testing.T) {
+	checkpoint := BuildVectorMigrationCheckpoint(VectorMigrationCheckpointInput{
+		Status:           VectorMigrationCheckpointStatusFailed,
+		SourceCollection: "items",
+		TargetTable:      "items_copy",
+		Dimension:        8,
+		BatchSize:        100,
+		RecordsRead:      200,
+		RecordsWritten:   100,
+		CompletedBatches: []VectorMigrationCheckpointBatch{{Index: 0, Start: 0, End: 100, RecordsWritten: 100}},
+		Resume: VectorMigrationCheckpointResume{
+			NextBatchIndex:   1,
+			NextRecordOffset: 100,
+		},
+	})
+
+	err := ValidateVectorMigrationResume(checkpoint, VectorMigrationResumeExpectation{
+		SourceCollection: "items",
+		TargetTable:      "items_copy",
+		Dimension:        8,
+		BatchSize:        100,
+	})
+	if err == nil || !strings.Contains(err.Error(), "lacks record identity fields") {
+		t.Fatalf("expected legacy checkpoint without record identity to be rejected, got %v", err)
+	}
+}
+
 func TestReadVectorMigrationCheckpointRejectsMalformedJSON(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "checkpoint.json")
 	if err := os.WriteFile(path, []byte("{not-json"), 0o600); err != nil {
@@ -211,7 +241,7 @@ func TestValidateVectorMigrationResumeRejectsInvalidInvariants(t *testing.T) {
 		BatchSize:        100,
 		RecordsRead:      200,
 		RecordsWritten:   100,
-		CompletedBatches: []VectorMigrationCheckpointBatch{{Index: 0, Start: 0, End: 100, RecordsWritten: 100}},
+		CompletedBatches: []VectorMigrationCheckpointBatch{{Index: 0, Start: 0, End: 100, FirstRecordID: "vec-1", LastRecordID: "vec-100", RecordsWritten: 100}},
 		Resume: VectorMigrationCheckpointResume{
 			NextBatchIndex:           1,
 			NextRecordOffset:         100,

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"sort"
 )
 
 const maxVectorMigrationDimension = 2000
@@ -189,6 +190,9 @@ func (r VectorMigrationRunner) Migrate(ctx context.Context) (VectorMigrationResu
 	if resumeOffset > len(records) {
 		return VectorMigrationResult{}, fmt.Errorf("resume offset %d exceeds source record count %d", resumeOffset, len(records))
 	}
+	if err := r.validateResumeRecordIdentity(records); err != nil {
+		return VectorMigrationResult{}, err
+	}
 	for start := resumeOffset; start < len(records); start += r.config.BatchSize {
 		end := start + r.config.BatchSize
 		if end > len(records) {
@@ -198,7 +202,7 @@ func (r VectorMigrationRunner) Migrate(ctx context.Context) (VectorMigrationResu
 		copied := copyVectorMigrationRecords(records[start:end])
 		writeResult, err := r.writeTargetRecords(ctx, copied)
 		if err != nil {
-			failed := VectorMigrationCheckpointBatch{Index: batchIndex, Start: start, End: end, Error: SanitizeVectorMigrationCheckpointError(err)}
+			failed := VectorMigrationCheckpointBatch{Index: batchIndex, Start: start, End: end, FirstRecordID: copied[0].ID, LastRecordID: copied[len(copied)-1].ID, Error: SanitizeVectorMigrationCheckpointError(err)}
 			checkpoint := r.buildCheckpoint(VectorMigrationCheckpointStatusFailed, len(records), recordsWritten, completedBatches, []VectorMigrationCheckpointBatch{failed}, batchIndex, start)
 			if saveErr := r.checkpointStore.Save(ctx, checkpoint); saveErr != nil {
 				return VectorMigrationResult{}, fmt.Errorf("write failed checkpoint: %w", saveErr)
@@ -207,7 +211,7 @@ func (r VectorMigrationRunner) Migrate(ctx context.Context) (VectorMigrationResu
 		}
 		writeStats.add(writeResult)
 		recordsWritten += len(copied)
-		completedBatches = append(completedBatches, VectorMigrationCheckpointBatch{Index: batchIndex, Start: start, End: end, RecordsWritten: len(copied)})
+		completedBatches = append(completedBatches, VectorMigrationCheckpointBatch{Index: batchIndex, Start: start, End: end, FirstRecordID: copied[0].ID, LastRecordID: copied[len(copied)-1].ID, RecordsWritten: len(copied)})
 		checkpoint := r.buildCheckpoint(VectorMigrationCheckpointStatusRunning, len(records), recordsWritten, completedBatches, nil, batchIndex+1, end)
 		if err := r.checkpointStore.Save(ctx, checkpoint); err != nil {
 			return VectorMigrationResult{}, fmt.Errorf("write running checkpoint: %w", err)
@@ -274,6 +278,70 @@ func (r VectorMigrationRunner) resumeState() (int, []VectorMigrationCheckpointBa
 	checkpoint := *r.config.ResumeCheckpoint
 	completed := append([]VectorMigrationCheckpointBatch(nil), checkpoint.CompletedBatches...)
 	return checkpoint.Resume.NextRecordOffset, completed, checkpoint.RecordsWritten
+}
+
+// validateResumeRecordIdentity guards checkpoint-based resume against source
+// read-order drift. Milvus reads carry no ordering guarantee, so a checkpoint
+// offset alone cannot prove the re-read records line up with the records that
+// were already written. Every completed batch must carry boundary record IDs
+// (FirstRecordID/LastRecordID) and those IDs must match the re-read records at
+// the same offsets; any mismatch or a legacy checkpoint without identity fields
+// aborts the resume instead of risking silent data loss.
+//
+// Coverage limit: this is boundary sampling, not full verification. Only the
+// first and last record IDs of each completed batch are checked, so a
+// reordering or substitution confined strictly to the interior of a batch
+// (records between the two boundary offsets) is invisible to this check. The
+// tradeoff is deliberate: boundary IDs reject the realistic failure mode of
+// wholesale source read-order drift at O(batches) checkpoint size, without
+// persisting every record ID. It does not guarantee intra-batch integrity; a
+// per-batch digest of all record IDs in the checkpoint could close that gap as
+// future work.
+//
+// validateResumeRecordIdentity 保护基于 checkpoint 的 resume 不受源读取顺序漂移影响。
+// Milvus 读取没有顺序保证，仅凭 checkpoint 偏移量无法证明重读的记录与已写入的记录
+// 一一对应。每个已完成批次必须携带边界记录 ID（FirstRecordID/LastRecordID），
+// 且这些 ID 必须与重读结果中相同偏移处的记录一致；任何不匹配或缺失身份字段的
+// 旧版 checkpoint 都会中止 resume，而不是冒静默丢数据的风险。
+func (r VectorMigrationRunner) validateResumeRecordIdentity(records []VectorMigrationRecord) error {
+	if r.config.ResumeCheckpoint == nil {
+		return nil
+	}
+	for _, batch := range r.config.ResumeCheckpoint.CompletedBatches {
+		if batch.Start < 0 || batch.End <= batch.Start || batch.End > len(records) {
+			return fmt.Errorf("resume checkpoint batch %d range [%d,%d) no longer fits re-read source record count %d: source read order drifted since checkpoint was taken; resume aborted to avoid silent data loss, rerun full migration", batch.Index, batch.Start, batch.End, len(records))
+		}
+		if batch.FirstRecordID == "" || batch.LastRecordID == "" {
+			return fmt.Errorf("resume checkpoint batch %d lacks record identity fields, rerun full migration", batch.Index)
+		}
+		if records[batch.Start].ID != batch.FirstRecordID || records[batch.End-1].ID != batch.LastRecordID {
+			return fmt.Errorf("resume checkpoint batch %d expected boundary record ids [%s..%s] but re-read source returned [%s..%s]: source read order drifted since checkpoint was taken; resume aborted to avoid silent data loss, rerun full migration", batch.Index, batch.FirstRecordID, batch.LastRecordID, records[batch.Start].ID, records[batch.End-1].ID)
+		}
+	}
+	return r.validateResumeCoverageContinuity()
+}
+
+// validateResumeCoverageContinuity rejects resume checkpoints whose completed
+// batches do not contiguously cover [0, NextRecordOffset). Boundary identity
+// checks validate each batch in isolation, so a hand-edited or corrupted
+// checkpoint with a coverage gap (records never written) or overlap (offset
+// accounting corrupted) would otherwise pass and the gap would be skipped
+// silently on resume. Runner-written checkpoints are always contiguous; any
+// violation here indicates a tampered or damaged artifact.
+func (r VectorMigrationRunner) validateResumeCoverageContinuity() error {
+	batches := append([]VectorMigrationCheckpointBatch(nil), r.config.ResumeCheckpoint.CompletedBatches...)
+	sort.Slice(batches, func(left, right int) bool { return batches[left].Start < batches[right].Start })
+	expectedStart := 0
+	for _, batch := range batches {
+		if batch.Start != expectedStart {
+			return fmt.Errorf("resume checkpoint completed batches do not contiguously cover [0,%d): batch %d covers [%d,%d) but offset %d is expected next; checkpoint is inconsistent, rerun full migration", r.config.ResumeCheckpoint.Resume.NextRecordOffset, batch.Index, batch.Start, batch.End, expectedStart)
+		}
+		expectedStart = batch.End
+	}
+	if expectedStart != r.config.ResumeCheckpoint.Resume.NextRecordOffset {
+		return fmt.Errorf("resume checkpoint completed batches do not contiguously cover [0,%d): coverage ends at offset %d; checkpoint is inconsistent, rerun full migration", r.config.ResumeCheckpoint.Resume.NextRecordOffset, expectedStart)
+	}
+	return nil
 }
 
 func (r VectorMigrationRunner) resumeWrittenCount() int {

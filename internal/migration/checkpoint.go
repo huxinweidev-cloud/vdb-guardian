@@ -73,11 +73,20 @@ type VectorMigrationCheckpointEndpoint struct {
 
 // VectorMigrationCheckpointBatch records the zero-based source record range for
 // a completed or failed migration batch. Failed batches include a sanitized error
-// string to support diagnostics without connector secrets.
+// string to support diagnostics without connector secrets. Completed batches
+// additionally pin the boundary record identities so resume can detect source
+// read-order drift instead of silently re-slicing a reordered record stream.
 type VectorMigrationCheckpointBatch struct {
-	Index          int    `json:"index"`
-	Start          int    `json:"start"`
-	End            int    `json:"end"`
+	Index int `json:"index"`
+	Start int `json:"start"`
+	End   int `json:"end"`
+	// FirstRecordID is the source record ID at offset Start when the batch was
+	// written. Resume re-reads the source and verifies this identity before
+	// skipping the batch, because Milvus reads carry no ordering guarantee.
+	FirstRecordID string `json:"first_record_id,omitempty"`
+	// LastRecordID is the source record ID at offset End-1 when the batch was
+	// written, validated together with FirstRecordID on resume.
+	LastRecordID   string `json:"last_record_id,omitempty"`
 	RecordsWritten int    `json:"records_written,omitempty"`
 	Error          string `json:"error,omitempty"`
 }
@@ -197,6 +206,10 @@ type VectorMigrationResumeExpectation struct {
 // ValidateVectorMigrationResume checks that a saved checkpoint is safe to resume
 // with the current migration request. It rejects completed checkpoints and any
 // source, target, dimension, batch, schema, or mapping drift before writes occur.
+// It also requires every completed batch to carry boundary record identity
+// fields (first_record_id/last_record_id); legacy artifacts without them cannot
+// prove the resume slice still matches the originally written records and are
+// rejected so operators rerun a full migration instead of risking silent loss.
 func ValidateVectorMigrationResume(checkpoint VectorMigrationCheckpoint, expected VectorMigrationResumeExpectation) error {
 	if checkpoint.SchemaVersion != VectorMigrationCheckpointVersion {
 		return fmt.Errorf("checkpoint schema version %q is not supported", checkpoint.SchemaVersion)
@@ -269,6 +282,9 @@ func validateVectorMigrationCheckpointBatch(batch VectorMigrationCheckpointBatch
 	}
 	if batch.RecordsWritten < 0 || batch.RecordsWritten > batch.End-batch.Start {
 		return fmt.Errorf("checkpoint batch %d has invalid records_written %d", batch.Index, batch.RecordsWritten)
+	}
+	if batch.FirstRecordID == "" || batch.LastRecordID == "" {
+		return fmt.Errorf("checkpoint completed batch %d lacks record identity fields, rerun full migration", batch.Index)
 	}
 	return nil
 }

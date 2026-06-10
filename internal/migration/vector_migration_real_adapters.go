@@ -13,7 +13,39 @@ import (
 	milvusclient "github.com/milvus-io/milvus-sdk-go/v2/client"
 )
 
-const defaultMilvusMigrationBatchSize = 1
+// defaultMilvusMigrationBatchSize is the default per-batch record count used
+// when paging Milvus query results through the SDK QueryIterator. The iterator
+// pages with a primary-key cursor, so this value only tunes round trips and
+// never limits how many total records a migration read can return.
+//
+// defaultMilvusMigrationBatchSize 是通过 SDK QueryIterator 分页读取 Milvus 查询结果时
+// 的默认单批记录数。该迭代器使用主键游标分页，因此这个值只影响往返次数，
+// 不会限制一次迁移读取能返回的总记录数。
+const defaultMilvusMigrationBatchSize = 1000
+
+// maxMilvusMigrationQueryBatchSize caps a single iterator batch at the Milvus
+// server-side query window limit (offset+limit must stay within 16384), keeping
+// each underlying query request acceptable regardless of caller configuration.
+//
+// maxMilvusMigrationQueryBatchSize 将单个迭代批次限制在 Milvus 服务端查询窗口上限内
+// （offset+limit 不得超过 16384），从而无论调用方如何配置，每次底层查询请求都可被服务端接受。
+const maxMilvusMigrationQueryBatchSize = 16384
+
+// clampMilvusMigrationQueryBatchSize normalizes a caller-provided batch size to
+// the safe range [1, maxMilvusMigrationQueryBatchSize], defaulting non-positive
+// values to defaultMilvusMigrationBatchSize.
+//
+// clampMilvusMigrationQueryBatchSize 将调用方提供的批大小规范到安全区间
+// [1, maxMilvusMigrationQueryBatchSize]，非正值回退为 defaultMilvusMigrationBatchSize。
+func clampMilvusMigrationQueryBatchSize(batchSize int) int {
+	if batchSize <= 0 {
+		return defaultMilvusMigrationBatchSize
+	}
+	if batchSize > maxMilvusMigrationQueryBatchSize {
+		return maxMilvusMigrationQueryBatchSize
+	}
+	return batchSize
+}
 
 // milvusMigrationQueryRequest defines the parameters for querying records from Milvus.
 //
@@ -72,10 +104,7 @@ func newMilvusSDKMigrationReader(address string) *milvusSDKMigrationReader {
 }
 
 func newMilvusSDKMigrationReaderWithClientFactory(address string, batchSize int, factory milvusMigrationSDKClientFactory) *milvusSDKMigrationReader {
-	if batchSize <= 0 {
-		batchSize = defaultMilvusMigrationBatchSize
-	}
-	return &milvusSDKMigrationReader{address: address, batchSize: batchSize, factory: factory}
+	return &milvusSDKMigrationReader{address: address, batchSize: clampMilvusMigrationQueryBatchSize(batchSize), factory: factory}
 }
 
 // ReadMilvusMigrationRecords fetches all records from the specified Milvus collection,
@@ -87,9 +116,30 @@ func (r *milvusSDKMigrationReader) ReadMilvusMigrationRecords(ctx context.Contex
 	return r.ReadMilvusMigrationRecordsWithMapping(ctx, MilvusMigrationReadRequest{Collection: collection, IDField: idField, VectorField: vectorField})
 }
 
-// ReadMilvusMigrationRecordsWithMapping fetches mapped full records from Milvus.
+// ReadMilvusMigrationRecordsWithMapping fetches mapped full records from Milvus
+// by paging the collection until the source iterator is exhausted.
 //
-// ReadMilvusMigrationRecordsWithMapping 从 Milvus 拉取按 mapping 配置的完整记录。
+// The collection row_count statistic is intentionally never used as a query
+// limit: Milvus statistics lag behind reality (they include deleted-but-not-yet
+// compacted rows and exclude unflushed segments). Instead the reader streams
+// batches until EOF and then cross-checks the actual read count against the
+// statistic. Reading more records than row_count is accepted because statistic
+// understatement is known Milvus behavior and the actual read wins. Reading
+// fewer records than row_count returns an error, because the gap may hide a
+// truncated read; operators should flush/compact the collection and retry
+// (collections with many un-compacted deletes can also trip this check until
+// compaction runs). Rejecting is deliberate: it prefers a retryable failure
+// over silently migrating an incomplete record set.
+//
+// ReadMilvusMigrationRecordsWithMapping 从 Milvus 按 mapping 配置分页拉取完整记录，
+// 直至源迭代器耗尽。
+// 集合的 row_count 统计被刻意排除在查询 limit 之外：Milvus 统计值滞后于真实数据
+// （包含已删除但未 compaction 的行、不包含未 flush 的 segment）。读取器改为持续分批
+// 读取直到 EOF，再将实际读取数与统计值交叉比对。实际读取数多于 row_count 属于已知的
+// 统计偏低行为，以实际读取为准；实际读取数少于 row_count 则返回错误，因为该差距可能
+// 掩盖被截断的读取——操作者应先 flush/compact 集合后重试（存在大量未 compaction 删除
+// 的集合在 compaction 前也可能触发该校验）。拒绝是有意为之：宁可返回可重试的失败，
+// 也不静默迁移不完整的记录集。
 func (r *milvusSDKMigrationReader) ReadMilvusMigrationRecordsWithMapping(ctx context.Context, request MilvusMigrationReadRequest) ([]VectorMigrationRecord, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -109,9 +159,6 @@ func (r *milvusSDKMigrationReader) ReadMilvusMigrationRecordsWithMapping(ctx con
 	if err != nil {
 		return nil, fmt.Errorf("count milvus migration records: %w", err)
 	}
-	if count == 0 {
-		count = r.batchSize
-	}
 	iterator, err := client.Query(ctx, milvusMigrationQueryRequest{
 		Collection:     request.Collection,
 		IDField:        request.IDField,
@@ -119,15 +166,22 @@ func (r *milvusSDKMigrationReader) ReadMilvusMigrationRecordsWithMapping(ctx con
 		ScalarFields:   append([]string(nil), request.ScalarFields...),
 		DynamicField:   request.DynamicField,
 		PartitionField: request.PartitionField,
-		BatchSize:      count,
+		BatchSize:      clampMilvusMigrationQueryBatchSize(r.batchSize),
 		AllFields:      true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create milvus migration query: %w", err)
 	}
 	defer iterator.Close()
-	records := make([]VectorMigrationRecord, 0, count)
+	// Pre-allocation is capped because count comes from unvalidated server-side
+	// statistics; a corrupted row_count must not drive an unbounded allocation
+	// before any data is read.
+	const maxPreallocatedMigrationRecords = 1 << 20
+	records := make([]VectorMigrationRecord, 0, min(count, maxPreallocatedMigrationRecords))
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		batch, err := iterator.Next(ctx)
 		if errors.Is(err, io.EOF) {
 			break
@@ -139,6 +193,15 @@ func (r *milvusSDKMigrationReader) ReadMilvusMigrationRecordsWithMapping(ctx con
 			break
 		}
 		records = append(records, copyVectorMigrationRecords(batch.Records)...)
+	}
+	// Cross-checking the cursor read against row_count statistics assumes the
+	// source collection is quiescent during migration: concurrent inserts during
+	// the read can mask a real truncation (TOCTOU window between Count and the
+	// iterator pass). Collections with duplicate primary keys also trip this
+	// check permanently, because the query path reduces duplicates by primary
+	// key while row_count statistics count every inserted row.
+	if len(records) < count {
+		return nil, fmt.Errorf("milvus migration read %d records from collection %q but statistics reported row_count %d: source statistics and readable data are inconsistent, flush/compact the collection (or deduplicate primary keys) and retry", len(records), request.Collection, count)
 	}
 	return records, nil
 }
@@ -187,11 +250,14 @@ func (c realMilvusMigrationSDKClient) Query(ctx context.Context, req milvusMigra
 			outputFields = append(outputFields, req.PartitionField)
 		}
 	}
-	resultSet, err := c.client.Query(ctx, req.Collection, nil, "", outputFields, milvusclient.WithLimit(int64(req.BatchSize)))
+	option := milvusclient.NewQueryIteratorOption(req.Collection).
+		WithOutputFields(outputFields...).
+		WithBatchSize(clampMilvusMigrationQueryBatchSize(req.BatchSize))
+	sdkIterator, err := c.client.QueryIterator(ctx, option)
 	if err != nil {
 		return nil, err
 	}
-	return &realMilvusMigrationResultSetIterator{resultSet: resultSet, request: req}, nil
+	return &realMilvusMigrationQueryIterator{iterator: sdkIterator, request: req}, nil
 }
 
 func (c realMilvusMigrationSDKClient) Close(ctx context.Context) error {
@@ -201,28 +267,62 @@ func (c realMilvusMigrationSDKClient) Close(ctx context.Context) error {
 	return c.client.Close()
 }
 
-// realMilvusMigrationResultSetIterator iterates over Milvus SDK query results.
+// milvusSDKResultSetIterator abstracts the cursor-paged SDK QueryIterator so the
+// batch conversion logic stays unit-testable without a live Milvus server.
 //
-// realMilvusMigrationResultSetIterator 迭代处理 Milvus SDK 查询结果。
-type realMilvusMigrationResultSetIterator struct {
-	resultSet milvusclient.ResultSet
-	request   milvusMigrationQueryRequest
-	consumed  bool
+// milvusSDKResultSetIterator 抽象了基于游标分页的 SDK QueryIterator，
+// 使批次转换逻辑无需真实 Milvus 服务即可被单元测试。
+type milvusSDKResultSetIterator interface {
+	Next(ctx context.Context) (milvusclient.ResultSet, error)
 }
 
-func (i *realMilvusMigrationResultSetIterator) Next(ctx context.Context) (milvusMigrationQueryBatch, error) {
-	if i.consumed || i.resultSet == nil || i.resultSet.Len() == 0 {
+// realMilvusMigrationQueryIterator adapts the SDK QueryIterator into the
+// migration batch iterator contract. The SDK iterator pages with a primary-key
+// cursor expression, so traversal is not bounded by the Milvus query window
+// limit and reads the full collection batch by batch until io.EOF.
+//
+// realMilvusMigrationQueryIterator 将 SDK QueryIterator 适配为迁移批次迭代器契约。
+// SDK 迭代器使用主键游标表达式分页，因此遍历不受 Milvus 查询窗口上限约束，
+// 会逐批读取整个集合直到返回 io.EOF。
+type realMilvusMigrationQueryIterator struct {
+	iterator milvusSDKResultSetIterator
+	request  milvusMigrationQueryRequest
+}
+
+func (i *realMilvusMigrationQueryIterator) Next(ctx context.Context) (milvusMigrationQueryBatch, error) {
+	if err := ctx.Err(); err != nil {
+		return milvusMigrationQueryBatch{}, err
+	}
+	resultSet, err := i.iterator.Next(ctx)
+	if errors.Is(err, io.EOF) {
 		return milvusMigrationQueryBatch{}, io.EOF
 	}
-	idColumn := i.resultSet.GetColumn(i.request.IDField)
+	if err != nil {
+		return milvusMigrationQueryBatch{}, err
+	}
+	if resultSet.Len() == 0 {
+		return milvusMigrationQueryBatch{}, io.EOF
+	}
+	return convertMilvusMigrationResultSet(resultSet, i.request)
+}
+
+func (i *realMilvusMigrationQueryIterator) Close() {}
+
+// convertMilvusMigrationResultSet maps one SDK result-set batch into normalized
+// migration records using the field layout described by the query request.
+//
+// convertMilvusMigrationResultSet 按查询请求描述的字段布局，
+// 将一个 SDK 结果集批次映射为规范化的迁移记录。
+func convertMilvusMigrationResultSet(resultSet milvusclient.ResultSet, request milvusMigrationQueryRequest) (milvusMigrationQueryBatch, error) {
+	idColumn := resultSet.GetColumn(request.IDField)
 	if idColumn == nil {
-		return milvusMigrationQueryBatch{}, fmt.Errorf("milvus query result missing id field %q", i.request.IDField)
+		return milvusMigrationQueryBatch{}, fmt.Errorf("milvus query result missing id field %q", request.IDField)
 	}
-	vectorColumn := i.resultSet.GetColumn(i.request.VectorField)
+	vectorColumn := resultSet.GetColumn(request.VectorField)
 	if vectorColumn == nil {
-		return milvusMigrationQueryBatch{}, fmt.Errorf("milvus query result missing vector field %q", i.request.VectorField)
+		return milvusMigrationQueryBatch{}, fmt.Errorf("milvus query result missing vector field %q", request.VectorField)
 	}
-	scalarColumns, err := i.scalarColumns()
+	scalarColumns, err := milvusMigrationScalarColumns(resultSet, request)
 	if err != nil {
 		return milvusMigrationQueryBatch{}, err
 	}
@@ -230,29 +330,28 @@ func (i *realMilvusMigrationResultSetIterator) Next(ctx context.Context) (milvus
 		idColumn:        idColumn,
 		vectorColumn:    vectorColumn,
 		scalarColumns:   scalarColumns,
-		dynamicColumn:   i.optionalColumn(i.request.DynamicField),
-		partitionColumn: i.partitionColumn(),
-		idField:         i.request.IDField,
-		vectorField:     i.request.VectorField,
-		dynamicField:    i.request.DynamicField,
-		partitionField:  i.request.PartitionField,
+		dynamicColumn:   milvusMigrationOptionalColumn(resultSet, request.DynamicField),
+		partitionColumn: milvusMigrationPartitionColumn(resultSet, request),
+		idField:         request.IDField,
+		vectorField:     request.VectorField,
+		dynamicField:    request.DynamicField,
+		partitionField:  request.PartitionField,
 	}
-	records := make([]VectorMigrationRecord, i.resultSet.Len())
-	for index := 0; index < i.resultSet.Len(); index++ {
+	records := make([]VectorMigrationRecord, resultSet.Len())
+	for index := 0; index < resultSet.Len(); index++ {
 		record, err := readMilvusMigrationRecord(requestColumns, index)
 		if err != nil {
 			return milvusMigrationQueryBatch{}, err
 		}
 		records[index] = record
 	}
-	i.consumed = true
 	return milvusMigrationQueryBatch{Records: records}, nil
 }
 
-func (i *realMilvusMigrationResultSetIterator) scalarColumns() (map[string]milvusResultColumn, error) {
+func milvusMigrationScalarColumns(resultSet milvusclient.ResultSet, request milvusMigrationQueryRequest) (map[string]milvusResultColumn, error) {
 	scalarColumns := map[string]milvusResultColumn{}
-	for _, field := range i.request.ScalarFields {
-		column := i.resultSet.GetColumn(field)
+	for _, field := range request.ScalarFields {
+		column := resultSet.GetColumn(field)
 		if column == nil {
 			return nil, fmt.Errorf("milvus query result missing scalar field %q", field)
 		}
@@ -261,21 +360,21 @@ func (i *realMilvusMigrationResultSetIterator) scalarColumns() (map[string]milvu
 	return scalarColumns, nil
 }
 
-func (i *realMilvusMigrationResultSetIterator) partitionColumn() milvusResultColumn {
-	if i.request.PartitionField == "" {
+func milvusMigrationPartitionColumn(resultSet milvusclient.ResultSet, request milvusMigrationQueryRequest) milvusResultColumn {
+	if request.PartitionField == "" {
 		return nil
 	}
-	if i.request.PartitionField == milvusSeedPartitionMetadataField && i.request.DynamicField == milvusSeedDynamicMetadataField {
-		return i.optionalColumn(i.request.DynamicField)
+	if request.PartitionField == milvusSeedPartitionMetadataField && request.DynamicField == milvusSeedDynamicMetadataField {
+		return milvusMigrationOptionalColumn(resultSet, request.DynamicField)
 	}
-	return i.optionalColumn(i.request.PartitionField)
+	return milvusMigrationOptionalColumn(resultSet, request.PartitionField)
 }
 
-func (i *realMilvusMigrationResultSetIterator) optionalColumn(field string) milvusResultColumn {
+func milvusMigrationOptionalColumn(resultSet milvusclient.ResultSet, field string) milvusResultColumn {
 	if field == "" {
 		return nil
 	}
-	return i.resultSet.GetColumn(field)
+	return resultSet.GetColumn(field)
 }
 
 type milvusRecordRequestColumns struct {
@@ -291,7 +390,7 @@ type milvusRecordRequestColumns struct {
 }
 
 func readMilvusMigrationRecord(columns milvusRecordRequestColumns, index int) (VectorMigrationRecord, error) {
-	id, err := columns.idColumn.GetAsString(index)
+	id, err := milvusColumnValueAsString(columns.idColumn, index)
 	if err != nil {
 		return VectorMigrationRecord{}, fmt.Errorf("read milvus id at index %d: %w", index, err)
 	}
@@ -343,13 +442,34 @@ func readMilvusScalars(columns map[string]milvusResultColumn, index int) (map[st
 type milvusResultColumn interface {
 	Get(int) (any, error)
 	GetAsString(int) (string, error)
+	GetAsInt64(int) (int64, error)
+}
+
+// milvusColumnValueAsString reads one column value as its string form. The
+// official SDK only implements GetAsString on string-typed columns and returns
+// a fixed conversion error for Int64 primary keys, so this helper falls back to
+// GetAsInt64 and formats the value to keep Int64 primary-key collections
+// migratable.
+//
+// milvusColumnValueAsString 以字符串形式读取一个列值。官方 SDK 仅在字符串类型列上
+// 实现 GetAsString，对 Int64 主键列恒返回固定的转换错误，因此该辅助函数会回退到
+// GetAsInt64 并格式化数值，使 Int64 主键集合仍可被迁移读取。
+func milvusColumnValueAsString(column milvusResultColumn, index int) (string, error) {
+	value, err := column.GetAsString(index)
+	if err == nil {
+		return value, nil
+	}
+	if int64Value, int64Err := column.GetAsInt64(index); int64Err == nil {
+		return strconv.FormatInt(int64Value, 10), nil
+	}
+	return "", err
 }
 
 func readMilvusPartitionMetadata(column milvusResultColumn, field string, index int) (string, error) {
 	if field == milvusSeedPartitionMetadataField {
 		metadata, err := readMilvusDynamicMetadata(column, "", index)
 		if err != nil {
-			if partition, stringErr := column.GetAsString(index); stringErr == nil {
+			if partition, stringErr := milvusColumnValueAsString(column, index); stringErr == nil {
 				return partition, nil
 			}
 			return "", err
@@ -367,7 +487,7 @@ func readMilvusPartitionMetadata(column milvusResultColumn, field string, index 
 		}
 		return partition, nil
 	}
-	partition, err := column.GetAsString(index)
+	partition, err := milvusColumnValueAsString(column, index)
 	if err != nil {
 		return "", fmt.Errorf("read milvus partition field %q at index %d: %w", field, index, err)
 	}
@@ -411,8 +531,6 @@ func filterMilvusDynamicMetadata(metadata map[string]any, partitionField string)
 	}
 	return metadata
 }
-
-func (i *realMilvusMigrationResultSetIterator) Close() {}
 
 // pgvectorMigrationDB abstracts the execution of PostgreSQL queries.
 //

@@ -109,6 +109,8 @@ go run ./cmd/vdbg migrate \
 
 如果提供 `--resume-from` 但没有提供 `--checkpoint-path`，命令会把后续进度继续写回同一个 checkpoint 文件。Resume 校验会 fail closed：当 checkpoint 中的源集合、目标表、维度、batch size、schema-plan fingerprint、record-mapping fingerprint 或状态不安全时，会拒绝继续。已经 completed 的 checkpoint 不能用于 resume。
 
+Resume 校验还会检查记录身份。checkpoint 中每个已完成批次都固定了批次首尾的边界记录 ID（`first_record_id`/`last_record_id`），在跳过任何批次之前，命令会重读源端并校验这些 ID 与相同偏移处的记录仍然一致，因此被重排的源读取流不会被静默重新切片。破坏性变更：在这些记录身份字段引入之前写出的旧版 checkpoint 会被 resume 拒绝，因为它们无法证明 resume 切片仍与最初写入的记录一致；请重新执行全量迁移生成新的 checkpoint，而不要从旧版工件 resume。
+
 Checkpoint 文件权限为 `0600`。其中只包含非敏感的迁移身份、记录计数、完成/失败批次范围和 resume offset；不会包含 PostgreSQL connection URL、凭据、token、原始向量或行 payload。
 
 MVP 限制：源端 Milvus reader 仍会先读取源结果集，然后再执行 pgvector 批量写入。当前 checkpoint 保护的是目标端写入批次进度和 resume offset；source cursor/page-level streaming 仍是后续工作。

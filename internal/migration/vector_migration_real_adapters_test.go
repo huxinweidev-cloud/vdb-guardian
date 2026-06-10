@@ -10,6 +10,7 @@ import (
 
 	"github.com/h3xwave/vdb-guardian/internal/connectors"
 	"github.com/jackc/pgx/v5"
+	milvusclient "github.com/milvus-io/milvus-sdk-go/v2/client"
 	"github.com/milvus-io/milvus-sdk-go/v2/entity"
 )
 
@@ -40,8 +41,8 @@ func TestNewMilvusVectorMigrationSourceCreatesDefaultSDKReader(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *milvusSDKMigrationReader, got %T", source.reader)
 	}
-	if reader.batchSize != 1 {
-		t.Fatalf("expected conservative Milvus iterator batch size 1 to avoid dropping small collections, got %d", reader.batchSize)
+	if reader.batchSize != defaultMilvusMigrationBatchSize {
+		t.Fatalf("expected iterator-paged default Milvus batch size %d, got %d", defaultMilvusMigrationBatchSize, reader.batchSize)
 	}
 }
 
@@ -365,11 +366,155 @@ func TestMilvusSDKMigrationReaderReadsRecordsUntilEOF(t *testing.T) {
 	if !reflect.DeepEqual(records, want) {
 		t.Fatalf("records mismatch\nwant: %#v\n got: %#v", want, records)
 	}
-	if client.requests[0].Collection != "items" || client.requests[0].IDField != "id" || client.requests[0].VectorField != "embedding" || client.requests[0].BatchSize != 3 || !client.requests[0].AllFields {
+	if client.requests[0].Collection != "items" || client.requests[0].IDField != "id" || client.requests[0].VectorField != "embedding" || client.requests[0].BatchSize != 2 || !client.requests[0].AllFields {
 		t.Fatalf("unexpected request: %#v", client.requests[0])
 	}
 	if !client.closed {
 		t.Fatal("expected Milvus migration query reader to be closed")
+	}
+}
+
+func TestMilvusSDKMigrationReaderReadsPagedBatchesUntilEmptyBatch(t *testing.T) {
+	ctx := context.Background()
+	client := &fakeMilvusMigrationSDKClient{
+		count: 5,
+		batches: []milvusMigrationQueryBatch{
+			{Records: []VectorMigrationRecord{
+				{ID: "vec-1", Vector: []float64{0.1, 0.2}},
+				{ID: "vec-2", Vector: []float64{0.3, 0.4}},
+				{ID: "vec-3", Vector: []float64{0.5, 0.6}},
+			}},
+			{Records: []VectorMigrationRecord{
+				{ID: "vec-4", Vector: []float64{0.7, 0.8}},
+				{ID: "vec-5", Vector: []float64{0.9, 1.0}},
+			}},
+			{},
+		},
+	}
+	reader := newMilvusSDKMigrationReaderWithClientFactory("localhost:19530", 3, func(context.Context, string) (milvusMigrationSDKClient, error) {
+		return client, nil
+	})
+
+	records, err := reader.ReadMilvusMigrationRecords(ctx, "items", "id", "embedding")
+	if err != nil {
+		t.Fatalf("ReadMilvusMigrationRecords() error = %v", err)
+	}
+	if len(records) != 5 || records[0].ID != "vec-1" || records[4].ID != "vec-5" {
+		t.Fatalf("expected all 5 paged records, got %#v", records)
+	}
+	if client.requests[0].BatchSize != 3 {
+		t.Fatalf("query batch size = %d, want reader batch size 3 (row_count must not be used as limit)", client.requests[0].BatchSize)
+	}
+}
+
+func TestMilvusSDKMigrationReaderAcceptsRowCountUnderstatementAsKnownStatisticsLag(t *testing.T) {
+	ctx := context.Background()
+	client := &fakeMilvusMigrationSDKClient{
+		count: 2,
+		batches: []milvusMigrationQueryBatch{
+			{Records: []VectorMigrationRecord{
+				{ID: "vec-1", Vector: []float64{0.1, 0.2}},
+				{ID: "vec-2", Vector: []float64{0.3, 0.4}},
+				{ID: "vec-3", Vector: []float64{0.5, 0.6}},
+			}},
+			{Records: []VectorMigrationRecord{
+				{ID: "vec-4", Vector: []float64{0.7, 0.8}},
+				{ID: "vec-5", Vector: []float64{0.9, 1.0}},
+			}},
+		},
+	}
+	reader := newMilvusSDKMigrationReaderWithClientFactory("localhost:19530", 100, func(context.Context, string) (milvusMigrationSDKClient, error) {
+		return client, nil
+	})
+
+	records, err := reader.ReadMilvusMigrationRecords(ctx, "items", "id", "embedding")
+	if err != nil {
+		t.Fatalf("ReadMilvusMigrationRecords() error = %v", err)
+	}
+	if len(records) != 5 {
+		t.Fatalf("expected actual read count 5 to win over understated row_count 2, got %d records", len(records))
+	}
+}
+
+func TestMilvusSDKMigrationReaderRejectsRowCountOverstatementToAvoidSilentLoss(t *testing.T) {
+	ctx := context.Background()
+	client := &fakeMilvusMigrationSDKClient{
+		count: 9,
+		batches: []milvusMigrationQueryBatch{
+			{Records: []VectorMigrationRecord{
+				{ID: "vec-1", Vector: []float64{0.1, 0.2}},
+				{ID: "vec-2", Vector: []float64{0.3, 0.4}},
+				{ID: "vec-3", Vector: []float64{0.5, 0.6}},
+			}},
+			{Records: []VectorMigrationRecord{
+				{ID: "vec-4", Vector: []float64{0.7, 0.8}},
+				{ID: "vec-5", Vector: []float64{0.9, 1.0}},
+			}},
+		},
+	}
+	reader := newMilvusSDKMigrationReaderWithClientFactory("localhost:19530", 100, func(context.Context, string) (milvusMigrationSDKClient, error) {
+		return client, nil
+	})
+
+	_, err := reader.ReadMilvusMigrationRecords(ctx, "items", "id", "embedding")
+	if err == nil || !strings.Contains(err.Error(), "row_count") || !strings.Contains(err.Error(), "flush") {
+		t.Fatalf("expected row_count overstatement error advising flush/retry, got %v", err)
+	}
+}
+
+func TestMilvusSDKMigrationReaderClampsQueryBatchSizeToMilvusQueryWindow(t *testing.T) {
+	ctx := context.Background()
+	client := &fakeMilvusMigrationSDKClient{
+		count: 1,
+		batches: []milvusMigrationQueryBatch{
+			{Records: []VectorMigrationRecord{{ID: "vec-1", Vector: []float64{0.1, 0.2}}}},
+		},
+	}
+	reader := newMilvusSDKMigrationReaderWithClientFactory("localhost:19530", 50000, func(context.Context, string) (milvusMigrationSDKClient, error) {
+		return client, nil
+	})
+
+	if _, err := reader.ReadMilvusMigrationRecords(ctx, "items", "id", "embedding"); err != nil {
+		t.Fatalf("ReadMilvusMigrationRecords() error = %v", err)
+	}
+	if client.requests[0].BatchSize != maxMilvusMigrationQueryBatchSize {
+		t.Fatalf("query batch size = %d, want clamp to %d", client.requests[0].BatchSize, maxMilvusMigrationQueryBatchSize)
+	}
+}
+
+func TestRealMilvusMigrationQueryIteratorConvertsInt64IDResultSetBatches(t *testing.T) {
+	ctx := context.Background()
+	iterator := &realMilvusMigrationQueryIterator{
+		iterator: &fakeMilvusSDKResultSetIterator{resultSets: []milvusclient.ResultSet{
+			{
+				entity.NewColumnInt64("id", []int64{1, 2}),
+				entity.NewColumnFloatVector("embedding", 2, [][]float32{{0.1, 0.2}, {0.3, 0.4}}),
+			},
+			{
+				entity.NewColumnInt64("id", []int64{3}),
+				entity.NewColumnFloatVector("embedding", 2, [][]float32{{0.5, 0.6}}),
+			},
+		}},
+		request: milvusMigrationQueryRequest{IDField: "id", VectorField: "embedding"},
+	}
+	defer iterator.Close()
+
+	first, err := iterator.Next(ctx)
+	if err != nil {
+		t.Fatalf("first Next() error = %v", err)
+	}
+	if len(first.Records) != 2 || first.Records[0].ID != "1" || first.Records[1].ID != "2" {
+		t.Fatalf("unexpected first batch: %#v", first.Records)
+	}
+	second, err := iterator.Next(ctx)
+	if err != nil {
+		t.Fatalf("second Next() error = %v", err)
+	}
+	if len(second.Records) != 1 || second.Records[0].ID != "3" {
+		t.Fatalf("unexpected second batch: %#v", second.Records)
+	}
+	if _, err := iterator.Next(ctx); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected io.EOF after final batch, got %v", err)
 	}
 }
 
@@ -419,6 +564,33 @@ func TestMilvusSDKMigrationReaderReadsSeededDynamicAndPartitionContract(t *testi
 	}
 	if !reflect.DeepEqual(record.DynamicMetadata, map[string]any{"brand": "acme"}) {
 		t.Fatalf("dynamic metadata should exclude partition contract field, got %#v", record.DynamicMetadata)
+	}
+}
+
+func TestReadMilvusMigrationRecordConvertsInt64PrimaryKeyToStringID(t *testing.T) {
+	columns := milvusRecordRequestColumns{
+		idColumn:     entity.NewColumnInt64("id", []int64{42}),
+		vectorColumn: entity.NewColumnFloatVector("embedding", 2, [][]float32{{0.1, 0.2}}),
+		idField:      "id",
+		vectorField:  "embedding",
+	}
+
+	record, err := readMilvusMigrationRecord(columns, 0)
+	if err != nil {
+		t.Fatalf("readMilvusMigrationRecord() error = %v", err)
+	}
+	if record.ID != "42" {
+		t.Fatalf("record ID = %q, want \"42\"", record.ID)
+	}
+}
+
+func TestReadMilvusPartitionMetadataConvertsInt64PartitionToString(t *testing.T) {
+	partition, err := readMilvusPartitionMetadata(entity.NewColumnInt64("tenant_id", []int64{7}), "tenant_id", 0)
+	if err != nil {
+		t.Fatalf("readMilvusPartitionMetadata() error = %v", err)
+	}
+	if partition != "7" {
+		t.Fatalf("partition = %q, want \"7\"", partition)
 	}
 }
 
@@ -779,6 +951,23 @@ func (w *fakePGVectorMappingOnlyMigrationWriter) ResetPGVectorMigrationRecords(c
 func (w *fakePGVectorMappingOnlyMigrationWriter) WritePGVectorMigrationRecordsWithMapping(ctx context.Context, request PGVectorMigrationWriteRequest) error {
 	w.requests = append(w.requests, request)
 	return w.err
+}
+
+type fakeMilvusSDKResultSetIterator struct {
+	resultSets []milvusclient.ResultSet
+	index      int
+}
+
+func (i *fakeMilvusSDKResultSetIterator) Next(ctx context.Context) (milvusclient.ResultSet, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if i.index >= len(i.resultSets) {
+		return nil, io.EOF
+	}
+	resultSet := i.resultSets[i.index]
+	i.index++
+	return resultSet, nil
 }
 
 type fakeMilvusMigrationSDKClient struct {
