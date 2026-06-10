@@ -336,6 +336,25 @@ func (c realMilvusSDKClient) Close(ctx context.Context) error {
 	return nil
 }
 
+// stringIDsFromMilvusColumn normalizes a Milvus result ID column into string
+// identifiers, supporting both string-typed and integer-typed primary keys.
+//
+// Milvus SDK columns only implement GetAsString for VarChar/String columns;
+// fixed-type columns such as *entity.ColumnInt64 (the default AutoID primary
+// key type) fall back to ColumnBase.GetAsString, which always fails with
+// "conversion between fixed-type column not support". For those columns this
+// helper falls back to GetAsInt64 and formats the value in base 10 so Int64
+// primary key collections can be searched. It returns an error when the column
+// is nil or a row supports neither conversion, wrapping the SDK error with the
+// failing row index for diagnosability.
+//
+// stringIDsFromMilvusColumn 将 Milvus 检索结果中的 ID 列规范化为字符串标识符，
+// 同时支持字符串类型与整数类型的主键。Milvus SDK 仅在 VarChar/String 列上实现了
+// GetAsString；固定类型列（例如默认 AutoID 主键类型 *entity.ColumnInt64）会回退到
+// ColumnBase.GetAsString 并恒定返回 "conversion between fixed-type column not
+// support" 错误。对这类列，本函数回退到 GetAsInt64 并以十进制格式化数值，使
+// Int64 主键集合的检索得以正常工作。当列为 nil 或某行两种转换均不支持时返回错误，
+// 并在包装的 SDK 错误中附带失败行索引以便诊断。
 func stringIDsFromMilvusColumn(idColumn entity.Column) ([]string, error) {
 	if idColumn == nil {
 		return nil, errors.New("milvus result missing id field")
@@ -344,7 +363,11 @@ func stringIDsFromMilvusColumn(idColumn entity.Column) ([]string, error) {
 	for index := range ids {
 		id, err := idColumn.GetAsString(index)
 		if err != nil {
-			return nil, fmt.Errorf("read milvus id at index %d: %w", index, err)
+			intID, intErr := idColumn.GetAsInt64(index)
+			if intErr != nil {
+				return nil, fmt.Errorf("read milvus id at index %d: %w", index, err)
+			}
+			id = strconv.FormatInt(intID, 10)
 		}
 		ids[index] = id
 	}

@@ -16,6 +16,7 @@ Implemented capabilities:
 - Scope source-side smoke searches to explicit Milvus partitions from `SearchRequest.Partitions`.
 - Execute optional ordered multi-query batches through `connectors.BatchSearcher`.
 - Normalize metric score direction so larger `SearchHit.Score` values are better.
+- Support both Int64 and VarChar primary key collections; integer result IDs are normalized to base-10 strings in `SearchHit.ID`.
 
 Not yet implemented:
 
