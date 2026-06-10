@@ -124,8 +124,20 @@ report 文件权限为 `0600`，因为 schema artifact 可能包含拓扑或字�
 
 - `planned`：dry-run 完成，没有执行 SQL。
 - `applied`：execute 模式下所有选中的 table/index 语句均执行成功。
-- `blocked`：执行前被阻断，例如存在 unsupported feature 且未传 `--allow-unsupported`。
+- `blocked`：执行前被阻断，例如存在 unsupported feature 且未传 `--allow-unsupported`，或 schema plan 未通过 SQL 完整性验证。
 - `failed`：SQL 执行失败，可能已有部分语句成功。
+
+table 与 index 条目还可能携带 `"blocked": true` 和一个 `error` 字符串。当 SQL 完整性验证拒绝某个 table/index 时会标记 blocked：其 `create_table_sql`/`create_index_sql` 与按结构化字段重新渲染的 SQL 不一致，或某个结构化字段未通过白名单校验（列目标类型、索引类型、operator class，或 schema/table/column/index 标识符不是已 sanitize 的 PostgreSQL 标识符）。被标记 blocked 的条目永远不会被执行。
+
+## SQL 完整性验证
+
+在任何 SQL 被报告为可执行或被实际执行之前（dry-run 与 execute 模式均生效），命令会验证加载的 schema plan artifact 的完整性：
+
+- 每个 table 的 `create_table_sql` 和每个 index 的 `create_index_sql` 都会按结构化字段重新渲染，并与 artifact 中的 SQL 逐字节比对。
+- 结构化字段必须通过 planner 白名单：列目标类型必须匹配 PostgreSQL 类型表达式白名单，索引类型必须是 `hnsw` 或 `ivfflat`，operator class 必须是 `vector_cosine_ops`、`vector_l2_ops` 或 `vector_ip_ops`。
+- 所有标识符（target schema、table、columns、index 名称）必须已经是 sanitize 后的 PostgreSQL 标识符，因此即使篡改者同步重算了与篡改字段一致的 SQL 字符串，被篡改的标识符也无法把 SQL 注入到 DDL 中。
+
+未通过验证的 plan 会在 report 中把受影响的 table/index 标记为 `blocked`，report 状态置为 `blocked`，返回疑似篡改错误，并且零 SQL 执行。
 
 ## 安全说明
 

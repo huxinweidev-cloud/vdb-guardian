@@ -136,6 +136,137 @@ func TestApplyPGVectorSchemaPlanReturnsExecutionErrors(t *testing.T) {
 	}
 }
 
+func TestApplyPGVectorSchemaPlanExecuteBlocksTamperedCreateTableSQL(t *testing.T) {
+	plan := schemaApplyPlanFixture()
+	plan.Tables[0].CreateTableSQL += "\nDROP TABLE public.users;"
+	executor := &fakeSchemaApplyExecutor{}
+
+	report, err := ApplyPGVectorSchemaPlan(context.Background(), plan, executor, PGVectorSchemaApplyOptions{JobID: "apply-smoke", Mode: PGVectorSchemaApplyModeExecute})
+	if err == nil {
+		t.Fatal("expected tampered create_table_sql to block execution")
+	}
+	if !strings.Contains(err.Error(), "does not match") || !strings.Contains(err.Error(), "tampered") {
+		t.Fatalf("error should report SQL/structured-field mismatch and suspected tampering, got %v", err)
+	}
+	if len(executor.sql) != 0 {
+		t.Fatalf("tampered plan must not execute SQL, executed: %#v", executor.sql)
+	}
+	if report.Status != PGVectorSchemaApplyStatusBlocked {
+		t.Fatalf("expected blocked report status, got %#v", report)
+	}
+	if !report.Tables[0].Blocked || report.Tables[0].Error == "" || report.Tables[0].Applied {
+		t.Fatalf("expected table marked blocked with error and not applied: %#v", report.Tables[0])
+	}
+}
+
+func TestApplyPGVectorSchemaPlanDryRunBlocksTamperedCreateIndexSQL(t *testing.T) {
+	plan := schemaApplyPlanFixture()
+	plan.Tables[0].Indexes[0].CreateIndexSQL += " DROP TABLE public.users;"
+	executor := &fakeSchemaApplyExecutor{}
+
+	report, err := ApplyPGVectorSchemaPlan(context.Background(), plan, executor, PGVectorSchemaApplyOptions{JobID: "apply-smoke", Mode: PGVectorSchemaApplyModeDryRun})
+	if err == nil {
+		t.Fatal("expected tampered create_index_sql to be rejected even in dry-run mode")
+	}
+	if !strings.Contains(err.Error(), "does not match") || !strings.Contains(err.Error(), "tampered") {
+		t.Fatalf("error should report SQL/structured-field mismatch and suspected tampering, got %v", err)
+	}
+	if len(executor.sql) != 0 {
+		t.Fatalf("dry-run executed SQL: %#v", executor.sql)
+	}
+	if report.Status != PGVectorSchemaApplyStatusBlocked {
+		t.Fatalf("expected blocked report status, got %#v", report)
+	}
+	if !report.Tables[0].Indexes[0].Blocked || report.Tables[0].Indexes[0].Error == "" {
+		t.Fatalf("expected index marked blocked with error: %#v", report.Tables[0].Indexes[0])
+	}
+}
+
+func TestApplyPGVectorSchemaPlanBlocksInjectionViaRecomputedTableIdentifierSQL(t *testing.T) {
+	for _, mode := range []string{PGVectorSchemaApplyModeExecute, PGVectorSchemaApplyModeDryRun} {
+		t.Run(mode, func(t *testing.T) {
+			plan := schemaApplyPlanFixture()
+			plan.Tables[0].TargetTable = "items (x int); DROP TABLE users;--"
+			rendered, renderErr := RenderCreateTableSQL(plan.Tables[0])
+			if renderErr != nil {
+				t.Fatalf("RenderCreateTableSQL returned error while building tampered fixture: %v", renderErr)
+			}
+			// Recompute create_table_sql from the tampered structured fields so
+			// the byte-for-byte SQL comparison alone cannot catch the injection.
+			plan.Tables[0].CreateTableSQL = rendered
+			executor := &fakeSchemaApplyExecutor{}
+
+			report, err := ApplyPGVectorSchemaPlan(context.Background(), plan, executor, PGVectorSchemaApplyOptions{JobID: "apply-smoke", Mode: mode})
+			if err == nil {
+				t.Fatal("expected injected target table identifier to be blocked even with recomputed create_table_sql")
+			}
+			if !strings.Contains(err.Error(), "tampered") {
+				t.Fatalf("error should report suspected tampering, got %v", err)
+			}
+			if len(executor.sql) != 0 {
+				t.Fatalf("tampered plan must not execute SQL, executed: %#v", executor.sql)
+			}
+			if report.Status != PGVectorSchemaApplyStatusBlocked {
+				t.Fatalf("expected blocked report status, got %#v", report)
+			}
+			if !report.Tables[0].Blocked || report.Tables[0].Error == "" || report.Tables[0].Applied {
+				t.Fatalf("expected table marked blocked with error and not applied: %#v", report.Tables[0])
+			}
+		})
+	}
+}
+
+func TestApplyPGVectorSchemaPlanBlocksInjectionViaRecomputedIndexIdentifierSQL(t *testing.T) {
+	for _, mode := range []string{PGVectorSchemaApplyModeExecute, PGVectorSchemaApplyModeDryRun} {
+		t.Run(mode, func(t *testing.T) {
+			plan := schemaApplyPlanFixture()
+			plan.Tables[0].Indexes[0].TargetIndex = "items_idx ON public.items (embedding); DROP TABLE users;--"
+			rendered, renderErr := RenderCreateIndexSQL(plan.Tables[0].Indexes[0])
+			if renderErr != nil {
+				t.Fatalf("RenderCreateIndexSQL returned error while building tampered fixture: %v", renderErr)
+			}
+			// Recompute create_index_sql from the tampered structured fields so
+			// the byte-for-byte SQL comparison alone cannot catch the injection.
+			plan.Tables[0].Indexes[0].CreateIndexSQL = rendered
+			executor := &fakeSchemaApplyExecutor{}
+
+			report, err := ApplyPGVectorSchemaPlan(context.Background(), plan, executor, PGVectorSchemaApplyOptions{JobID: "apply-smoke", Mode: mode})
+			if err == nil {
+				t.Fatal("expected injected target index identifier to be blocked even with recomputed create_index_sql")
+			}
+			if !strings.Contains(err.Error(), "tampered") {
+				t.Fatalf("error should report suspected tampering, got %v", err)
+			}
+			if len(executor.sql) != 0 {
+				t.Fatalf("tampered plan must not execute SQL, executed: %#v", executor.sql)
+			}
+			if report.Status != PGVectorSchemaApplyStatusBlocked {
+				t.Fatalf("expected blocked report status, got %#v", report)
+			}
+			if !report.Tables[0].Indexes[0].Blocked || report.Tables[0].Indexes[0].Error == "" || report.Tables[0].Indexes[0].Applied {
+				t.Fatalf("expected index marked blocked with error and not applied: %#v", report.Tables[0].Indexes[0])
+			}
+		})
+	}
+}
+
+func TestApplyPGVectorSchemaPlanExecuteBlocksTamperedStructuredTargetType(t *testing.T) {
+	plan := schemaApplyPlanFixture()
+	plan.Tables[0].Columns[0].TargetType = "bigint, password text); DROP TABLE users;--"
+	executor := &fakeSchemaApplyExecutor{}
+
+	report, err := ApplyPGVectorSchemaPlan(context.Background(), plan, executor, PGVectorSchemaApplyOptions{JobID: "apply-smoke", Mode: PGVectorSchemaApplyModeExecute})
+	if err == nil {
+		t.Fatal("expected tampered structured target type to block execution")
+	}
+	if len(executor.sql) != 0 {
+		t.Fatalf("tampered plan must not execute SQL, executed: %#v", executor.sql)
+	}
+	if report.Status != PGVectorSchemaApplyStatusBlocked || !report.Tables[0].Blocked {
+		t.Fatalf("expected blocked report and table: %#v", report)
+	}
+}
+
 func schemaApplyPlanFixture() PGVectorSchemaPlan {
 	return PGVectorSchemaPlan{
 		SchemaVersion: PGVectorSchemaPlanVersion,
@@ -146,8 +277,9 @@ func schemaApplyPlanFixture() PGVectorSchemaPlan {
 		},
 		Tables: []PGVectorTablePlan{{
 			SourceCollection: "items",
+			TargetSchema:     "public",
 			TargetTable:      "items",
-			CreateTableSQL:   "CREATE EXTENSION IF NOT EXISTS vector;\nCREATE TABLE IF NOT EXISTS public.items (id bigint PRIMARY KEY, embedding vector(8));",
+			CreateTableSQL:   "CREATE EXTENSION IF NOT EXISTS vector;\nCREATE TABLE IF NOT EXISTS public.items (\n  id bigint PRIMARY KEY,\n  embedding vector(8) NOT NULL\n);",
 			Columns: []PGVectorColumnPlan{{
 				SourceField:  "id",
 				TargetColumn: "id",
@@ -161,10 +293,15 @@ func schemaApplyPlanFixture() PGVectorSchemaPlan {
 				SupportLevel: inspection.SupportLevelSupported,
 			}},
 			Indexes: []PGVectorIndexPlan{{
-				SourceField:    "embedding",
-				TargetIndex:    "items_embedding_hnsw_idx",
-				CreateIndexSQL: "CREATE INDEX IF NOT EXISTS items_embedding_hnsw_idx ON public.items USING hnsw (embedding vector_cosine_ops);",
-				SupportLevel:   inspection.SupportLevelSupported,
+				SourceField:     "embedding",
+				TargetSchema:    "public",
+				TargetTable:     "items",
+				TargetColumn:    "embedding",
+				TargetIndex:     "items_embedding_hnsw_idx",
+				TargetIndexType: "hnsw",
+				TargetOps:       "vector_cosine_ops",
+				CreateIndexSQL:  "CREATE INDEX IF NOT EXISTS items_embedding_hnsw_idx ON public.items USING hnsw (embedding vector_cosine_ops);",
+				SupportLevel:    inspection.SupportLevelSupported,
 			}},
 		}},
 		Summary: PGVectorSchemaSummary{TableCount: 1},

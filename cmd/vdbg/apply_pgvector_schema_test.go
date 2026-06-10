@@ -173,7 +173,7 @@ func writeApplySchemaPlanFixture(t *testing.T, path string, unsupported bool) pl
 			SourceCollection: "items",
 			TargetSchema:     "public",
 			TargetTable:      "items",
-			CreateTableSQL:   "CREATE EXTENSION IF NOT EXISTS vector;\nCREATE TABLE IF NOT EXISTS public.items (id bigint PRIMARY KEY, embedding vector(8));",
+			CreateTableSQL:   "CREATE EXTENSION IF NOT EXISTS vector;\nCREATE TABLE IF NOT EXISTS public.items (\n  id bigint PRIMARY KEY,\n  embedding vector(8) NOT NULL\n);",
 			Columns: []planschema.PGVectorColumnPlan{{
 				SourceField:  "id",
 				TargetColumn: "id",
@@ -187,10 +187,15 @@ func writeApplySchemaPlanFixture(t *testing.T, path string, unsupported bool) pl
 				SupportLevel: inspection.SupportLevelSupported,
 			}},
 			Indexes: []planschema.PGVectorIndexPlan{{
-				SourceField:    "embedding",
-				TargetIndex:    "items_embedding_hnsw_idx",
-				CreateIndexSQL: "CREATE INDEX IF NOT EXISTS items_embedding_hnsw_idx ON public.items USING hnsw (embedding vector_cosine_ops);",
-				SupportLevel:   inspection.SupportLevelSupported,
+				SourceField:     "embedding",
+				TargetSchema:    "public",
+				TargetTable:     "items",
+				TargetColumn:    "embedding",
+				TargetIndex:     "items_embedding_hnsw_idx",
+				TargetIndexType: "hnsw",
+				TargetOps:       "vector_cosine_ops",
+				CreateIndexSQL:  "CREATE INDEX IF NOT EXISTS items_embedding_hnsw_idx ON public.items USING hnsw (embedding vector_cosine_ops);",
+				SupportLevel:    inspection.SupportLevelSupported,
 			}},
 		}},
 	}

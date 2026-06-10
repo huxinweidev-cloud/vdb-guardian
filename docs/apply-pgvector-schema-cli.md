@@ -124,8 +124,20 @@ Statuses:
 
 - `planned`: dry-run completed without executing SQL.
 - `applied`: execute mode applied all selected table/index statements.
-- `blocked`: execution was blocked before SQL ran, such as unsupported features without `--allow-unsupported`.
+- `blocked`: execution was blocked before SQL ran, such as unsupported features without `--allow-unsupported` or a schema plan that fails SQL integrity verification.
 - `failed`: SQL execution failed after zero or more statements.
+
+Table entries and index entries can additionally carry `"blocked": true` together with an `error` string. A table or index is marked blocked when SQL integrity verification refuses it: its `create_table_sql`/`create_index_sql` diverges from the SQL re-rendered from the structured plan fields, or one of its structured fields fails whitelist validation (column target type, index type, operator class, or a schema/table/column/index identifier that is not a sanitized PostgreSQL identifier). Blocked entries are never executed.
+
+## SQL integrity verification
+
+Before any SQL is reported as plannable or executed, and in both dry-run and execute mode, the command verifies the integrity of the loaded schema plan artifact:
+
+- Every table's `create_table_sql` and every index's `create_index_sql` is re-rendered from the structured plan fields and must match the artifact-supplied SQL byte for byte.
+- Structured fields must pass the planner whitelists: column target types must match the PostgreSQL type expression whitelist, index types must be `hnsw` or `ivfflat`, and operator classes must be `vector_cosine_ops`, `vector_l2_ops`, or `vector_ip_ops`.
+- All identifiers (target schema, table, columns, and index names) must already be sanitized PostgreSQL identifiers, so a tampered identifier cannot smuggle SQL into the DDL even when the SQL string was recomputed to match the tampered fields.
+
+A plan that fails verification marks the affected tables/indexes as `blocked` in the report, sets the report status to `blocked`, returns a tampering error, and executes zero SQL.
 
 ## Safety notes
 

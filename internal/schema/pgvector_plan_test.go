@@ -127,6 +127,149 @@ func TestRenderPGVectorIndexSQL(t *testing.T) {
 	}
 }
 
+func TestBuildPGVectorSchemaPlanRejectsMaliciousTargetTypeInjection(t *testing.T) {
+	maliciousType := "text); DROP TABLE users;--"
+	inspectionPlan := inspection.MilvusInspectionPlan{
+		SchemaVersion: inspection.MilvusInspectionSchemaVersion,
+		Collections: []inspection.MilvusCollectionPlan{{
+			Name:       "items",
+			PrimaryKey: "id",
+			Fields: []inspection.MilvusFieldPlan{
+				{Name: "id", SourceType: inspection.MilvusDataTypeInt64, TargetType: "bigint", PrimaryKey: true, SupportLevel: inspection.SupportLevelSupported},
+				{Name: "payload", SourceType: inspection.MilvusDataTypeVarChar, TargetType: maliciousType, SupportLevel: inspection.SupportLevelSupported},
+			},
+		}},
+	}
+
+	_, err := BuildPGVectorSchemaPlan(inspectionPlan, PGVectorSchemaPlannerOptions{TargetSchema: "public"})
+	if err == nil {
+		t.Fatal("expected malicious target type to be rejected by the type whitelist")
+	}
+	if !strings.Contains(err.Error(), maliciousType) || !strings.Contains(err.Error(), "payload") {
+		t.Fatalf("error should identify the offending field and target type value, got %v", err)
+	}
+}
+
+func TestBuildPGVectorSchemaPlanRejectsUnknownTargetIndexType(t *testing.T) {
+	maliciousIndexType := "gin); DROP TABLE users;--"
+	inspectionPlan := inspectionPlanWithVectorIndexFixture(maliciousIndexType, "vector_cosine_ops")
+
+	_, err := BuildPGVectorSchemaPlan(inspectionPlan, PGVectorSchemaPlannerOptions{TargetSchema: "public"})
+	if err == nil {
+		t.Fatal("expected unknown target index type to be rejected by the index whitelist")
+	}
+	if !strings.Contains(err.Error(), maliciousIndexType) || !strings.Contains(err.Error(), "embedding") {
+		t.Fatalf("error should identify the offending field and index type value, got %v", err)
+	}
+}
+
+func TestBuildPGVectorSchemaPlanRejectsMaliciousTargetOpsInjection(t *testing.T) {
+	maliciousOps := "vector_cosine_ops); DROP TABLE users;--"
+	inspectionPlan := inspectionPlanWithVectorIndexFixture("hnsw", maliciousOps)
+
+	_, err := BuildPGVectorSchemaPlan(inspectionPlan, PGVectorSchemaPlannerOptions{TargetSchema: "public"})
+	if err == nil {
+		t.Fatal("expected malicious target ops to be rejected by the operator class whitelist")
+	}
+	if !strings.Contains(err.Error(), maliciousOps) || !strings.Contains(err.Error(), "embedding") {
+		t.Fatalf("error should identify the offending field and operator class value, got %v", err)
+	}
+}
+
+func TestBuildPGVectorSchemaPlanAcceptsAllInspectionTargetTypesAndIndexWhitelist(t *testing.T) {
+	fields := []inspection.MilvusFieldPlan{
+		{Name: "id", SourceType: inspection.MilvusDataTypeInt64, TargetType: "bigint", PrimaryKey: true, SupportLevel: inspection.SupportLevelSupported},
+		{Name: "flag", SourceType: inspection.MilvusDataTypeBool, TargetType: "boolean", SupportLevel: inspection.SupportLevelSupported},
+		{Name: "tiny", SourceType: inspection.MilvusDataTypeInt8, TargetType: "smallint", SupportLevel: inspection.SupportLevelSupported},
+		{Name: "count", SourceType: inspection.MilvusDataTypeInt32, TargetType: "integer", SupportLevel: inspection.SupportLevelSupported},
+		{Name: "score", SourceType: inspection.MilvusDataTypeFloat, TargetType: "real", SupportLevel: inspection.SupportLevelSupported},
+		{Name: "ratio", SourceType: inspection.MilvusDataTypeDouble, TargetType: "double precision", SupportLevel: inspection.SupportLevelSupported},
+		{Name: "title", SourceType: inspection.MilvusDataTypeVarChar, TargetType: "varchar(64)", MaxLength: 64, SupportLevel: inspection.SupportLevelSupported},
+		{Name: "body", SourceType: inspection.MilvusDataTypeVarChar, TargetType: "text", SupportLevel: inspection.SupportLevelSupported},
+		{Name: "meta", SourceType: inspection.MilvusDataTypeJSON, TargetType: "jsonb", SupportLevel: inspection.SupportLevelSupported},
+		{Name: "embedding", SourceType: inspection.MilvusDataTypeFloatVector, TargetType: "vector(8)", Dimension: 8, SupportLevel: inspection.SupportLevelSupported},
+		{Name: "embedding_l2", SourceType: inspection.MilvusDataTypeFloatVector, TargetType: "vector(8)", Dimension: 8, SupportLevel: inspection.SupportLevelSupported},
+		{Name: "embedding_ip", SourceType: inspection.MilvusDataTypeFloatVector, TargetType: "vector(8)", Dimension: 8, SupportLevel: inspection.SupportLevelSupported},
+		{Name: "embedding_unreviewed", SourceType: inspection.MilvusDataTypeFloatVector, TargetType: "vector(8)", Dimension: 8, SupportLevel: inspection.SupportLevelSupported},
+		{Name: "raw_embedding", SourceType: inspection.MilvusDataTypeFloatVector, TargetType: "vector", SupportLevel: inspection.SupportLevelDegraded},
+		{Name: "binary_embedding", SourceType: inspection.MilvusDataTypeBinaryVector, TargetType: "bytea", SupportLevel: inspection.SupportLevelDegraded},
+	}
+	indexes := []inspection.MilvusIndexPlan{
+		{Field: "embedding", SourceIndexType: "HNSW", SourceMetric: "COSINE", TargetIndexType: "hnsw", TargetOps: "vector_cosine_ops", SupportLevel: inspection.SupportLevelDegraded},
+		{Field: "embedding_l2", SourceIndexType: "IVF_FLAT", SourceMetric: "L2", TargetIndexType: "ivfflat", TargetOps: "vector_l2_ops", SupportLevel: inspection.SupportLevelDegraded},
+		{Field: "embedding_ip", SourceIndexType: "HNSW", SourceMetric: "IP", TargetIndexType: "hnsw", TargetOps: "vector_ip_ops", SupportLevel: inspection.SupportLevelDegraded},
+		{Field: "embedding_unreviewed", SourceIndexType: "HNSW", SourceMetric: "JACCARD", TargetIndexType: "hnsw", TargetOps: "", SupportLevel: inspection.SupportLevelDegraded},
+	}
+	inspectionPlan := inspection.MilvusInspectionPlan{
+		SchemaVersion: inspection.MilvusInspectionSchemaVersion,
+		Collections: []inspection.MilvusCollectionPlan{{
+			Name:       "items",
+			PrimaryKey: "id",
+			Fields:     fields,
+			Indexes:    indexes,
+		}},
+	}
+
+	plan, err := BuildPGVectorSchemaPlan(inspectionPlan, PGVectorSchemaPlannerOptions{TargetSchema: "public"})
+	if err != nil {
+		t.Fatalf("all inspection-produced target types must pass the whitelist, got error: %v", err)
+	}
+	if len(plan.Tables) != 1 || len(plan.Tables[0].Columns) != len(fields) {
+		t.Fatalf("expected one table with %d columns, got %#v", len(fields), plan.Tables)
+	}
+	if len(plan.Tables[0].Indexes) != len(indexes) {
+		t.Fatalf("expected %d index plans, got %#v", len(indexes), plan.Tables[0].Indexes)
+	}
+	for _, index := range plan.Tables[0].Indexes {
+		if index.CreateIndexSQL == "" {
+			t.Fatalf("whitelisted index should render SQL: %#v", index)
+		}
+	}
+}
+
+func TestBuildPGVectorSchemaPlanRejectsCollectionsNormalizingToSameTargetTable(t *testing.T) {
+	inspectionPlan := inspection.MilvusInspectionPlan{
+		SchemaVersion: inspection.MilvusInspectionSchemaVersion,
+		Collections: []inspection.MilvusCollectionPlan{
+			{
+				Name:   "Items",
+				Fields: []inspection.MilvusFieldPlan{{Name: "id", SourceType: inspection.MilvusDataTypeInt64, TargetType: "bigint", PrimaryKey: true, SupportLevel: inspection.SupportLevelSupported}},
+			},
+			{
+				Name:   "items",
+				Fields: []inspection.MilvusFieldPlan{{Name: "id", SourceType: inspection.MilvusDataTypeInt64, TargetType: "bigint", PrimaryKey: true, SupportLevel: inspection.SupportLevelSupported}},
+			},
+		},
+	}
+
+	_, err := BuildPGVectorSchemaPlan(inspectionPlan, PGVectorSchemaPlannerOptions{TargetSchema: "public"})
+	if err == nil {
+		t.Fatal("expected duplicate target table error for collections that normalize to the same name")
+	}
+	for _, fragment := range []string{`"Items"`, `"items"`, `target table "items"`} {
+		if !strings.Contains(err.Error(), fragment) {
+			t.Fatalf("error %q should contain %q", err.Error(), fragment)
+		}
+	}
+}
+
+func inspectionPlanWithVectorIndexFixture(targetIndexType, targetOps string) inspection.MilvusInspectionPlan {
+	return inspection.MilvusInspectionPlan{
+		SchemaVersion: inspection.MilvusInspectionSchemaVersion,
+		Collections: []inspection.MilvusCollectionPlan{{
+			Name:       "items",
+			PrimaryKey: "id",
+			Fields: []inspection.MilvusFieldPlan{
+				{Name: "id", SourceType: inspection.MilvusDataTypeInt64, TargetType: "bigint", PrimaryKey: true, SupportLevel: inspection.SupportLevelSupported},
+				{Name: "embedding", SourceType: inspection.MilvusDataTypeFloatVector, TargetType: "vector(8)", Dimension: 8, SupportLevel: inspection.SupportLevelSupported},
+			},
+			Indexes: []inspection.MilvusIndexPlan{
+				{Field: "embedding", SourceIndexType: "HNSW", SourceMetric: "COSINE", TargetIndexType: targetIndexType, TargetOps: targetOps, SupportLevel: inspection.SupportLevelDegraded},
+			},
+		}},
+	}
+}
+
 func assertColumn(t *testing.T, columns []PGVectorColumnPlan, source, target, targetType string, primaryKey bool) {
 	t.Helper()
 	for _, column := range columns {

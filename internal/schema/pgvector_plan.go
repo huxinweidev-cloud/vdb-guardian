@@ -2,6 +2,7 @@ package schema
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/h3xwave/vdb-guardian/internal/inspection"
@@ -10,6 +11,66 @@ import (
 // PGVectorSchemaPlanVersion identifies the stable JSON schema for pgvector
 // schema planning artifacts generated from Milvus inspection plans.
 const PGVectorSchemaPlanVersion = "v1"
+
+// pgTargetTypePattern whitelists planner-facing PostgreSQL/pgvector column type
+// expressions before they are interpolated into rendered DDL. It accepts
+// lowercase type names with internal spaces (for example "double precision"),
+// an optional numeric modifier list such as "varchar(64)", "vector(8)", or
+// "numeric(10,2)", and an optional array suffix. Quoting characters, statement
+// separators, parentheses with non-numeric content, and comment tokens never
+// match, so artifact-supplied target types cannot smuggle SQL into CREATE TABLE
+// statements.
+var pgTargetTypePattern = regexp.MustCompile(`^[a-z][a-z0-9 ]*(\(\d+(,\d+)?\))?(\[\])?$`)
+
+// allowedPGVectorIndexTypes enumerates the only index access methods the
+// pgvector planner is allowed to emit in CREATE INDEX statements.
+var allowedPGVectorIndexTypes = map[string]struct{}{
+	"hnsw":    {},
+	"ivfflat": {},
+}
+
+// allowedPGVectorIndexOps enumerates the only pgvector operator classes the
+// planner is allowed to emit in CREATE INDEX statements. An empty operator
+// class is handled separately because inspection legitimately leaves it blank
+// when a Milvus metric needs manual review.
+var allowedPGVectorIndexOps = map[string]struct{}{
+	"vector_cosine_ops": {},
+	"vector_l2_ops":     {},
+	"vector_ip_ops":     {},
+}
+
+// validatePGTargetType rejects column target types that fall outside the
+// PostgreSQL type expression whitelist so artifact-supplied values cannot
+// inject DDL into rendered CREATE TABLE statements.
+func validatePGTargetType(targetType string) error {
+	if !pgTargetTypePattern.MatchString(targetType) {
+		return fmt.Errorf("target type %q is not an allowed PostgreSQL type expression (must match %s)", targetType, pgTargetTypePattern.String())
+	}
+	return nil
+}
+
+// validatePGVectorIndexType rejects index access methods outside the pgvector
+// whitelist so artifact-supplied values cannot inject DDL into rendered CREATE
+// INDEX statements.
+func validatePGVectorIndexType(indexType string) error {
+	if _, allowed := allowedPGVectorIndexTypes[indexType]; !allowed {
+		return fmt.Errorf("target index type %q is not in the pgvector index type whitelist (hnsw, ivfflat)", indexType)
+	}
+	return nil
+}
+
+// validatePGVectorIndexOps rejects non-empty operator classes outside the
+// pgvector whitelist. An empty operator class is allowed because inspection
+// leaves it blank when the Milvus metric needs manual operator review.
+func validatePGVectorIndexOps(ops string) error {
+	if ops == "" {
+		return nil
+	}
+	if _, allowed := allowedPGVectorIndexOps[ops]; !allowed {
+		return fmt.Errorf("target operator class %q is not in the pgvector operator class whitelist (vector_cosine_ops, vector_l2_ops, vector_ip_ops)", ops)
+	}
+	return nil
+}
 
 // PGVectorSchemaPlan is a machine-readable, dry-run schema plan for creating
 // PostgreSQL/pgvector structures corresponding to inspected Milvus collections.
@@ -84,7 +145,11 @@ type PGVectorSchemaPlannerOptions struct {
 
 // BuildPGVectorSchemaPlan converts a read-only Milvus inspection plan into a
 // PostgreSQL/pgvector schema and index DDL preview. It does not connect to or
-// mutate PostgreSQL.
+// mutate PostgreSQL. Column target types, index types, and operator classes
+// from the inspection artifact are validated against whitelists before being
+// rendered into DDL, and collections whose names normalize to the same target
+// table are rejected so two collections can never silently merge into one
+// table.
 func BuildPGVectorSchemaPlan(source inspection.MilvusInspectionPlan, options PGVectorSchemaPlannerOptions) (PGVectorSchemaPlan, error) {
 	if source.SchemaVersion != inspection.MilvusInspectionSchemaVersion {
 		return PGVectorSchemaPlan{}, fmt.Errorf("unsupported inspection schema version %q", source.SchemaVersion)
@@ -103,11 +168,16 @@ func BuildPGVectorSchemaPlan(source inspection.MilvusInspectionPlan, options PGV
 		Target:        PGVectorPlanTarget{Type: "pgvector", Schema: targetSchema},
 		Tables:        make([]PGVectorTablePlan, 0, len(source.Collections)),
 	}
+	usedTargetTables := make(map[string]string, len(source.Collections))
 	for _, collection := range source.Collections {
 		table, err := buildTablePlan(collection, targetSchema)
 		if err != nil {
 			return PGVectorSchemaPlan{}, err
 		}
+		if firstCollection, exists := usedTargetTables[table.TargetTable]; exists {
+			return PGVectorSchemaPlan{}, fmt.Errorf("collections %q and %q both normalize to target table %q; rename one source collection so each collection maps to a distinct table", firstCollection, collection.Name, table.TargetTable)
+		}
+		usedTargetTables[table.TargetTable] = collection.Name
 		plan.Tables = append(plan.Tables, table)
 	}
 	plan.Summary = buildSchemaSummary(plan.Tables)
@@ -163,11 +233,19 @@ func buildTablePlan(collection inspection.MilvusCollectionPlan, targetSchema str
 	if len(collection.Partitions) > 0 {
 		table.Columns = append(table.Columns, PGVectorColumnPlan{SourceField: "_milvus_partition", TargetColumn: identifiers["_milvus_partition"], TargetType: "text", Nullable: true, SupportLevel: inspection.SupportLevelDegraded})
 	}
+	for _, column := range table.Columns {
+		if err := validatePGTargetType(column.TargetType); err != nil {
+			return PGVectorTablePlan{}, fmt.Errorf("collection %q field %q: %w", collection.Name, column.SourceField, err)
+		}
+	}
 	table.CreateTableSQL, err = RenderCreateTableSQL(table)
 	if err != nil {
 		return PGVectorTablePlan{}, err
 	}
-	table.Indexes = buildIndexPlans(collection, table, identifiers)
+	table.Indexes, err = buildIndexPlans(collection, table, identifiers)
+	if err != nil {
+		return PGVectorTablePlan{}, err
+	}
 	return table, nil
 }
 
@@ -210,7 +288,7 @@ func RenderCreateIndexSQL(index PGVectorIndexPlan) (string, error) {
 	return fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s.%s USING %s (%s%s);", index.TargetIndex, index.TargetSchema, index.TargetTable, index.TargetIndexType, index.TargetColumn, ops), nil
 }
 
-func buildIndexPlans(collection inspection.MilvusCollectionPlan, table PGVectorTablePlan, identifiers map[string]string) []PGVectorIndexPlan {
+func buildIndexPlans(collection inspection.MilvusCollectionPlan, table PGVectorTablePlan, identifiers map[string]string) ([]PGVectorIndexPlan, error) {
 	indexes := make([]PGVectorIndexPlan, 0, len(collection.Indexes))
 	for _, sourceIndex := range collection.Indexes {
 		targetColumn := identifiers[sourceIndex.Field]
@@ -223,14 +301,21 @@ func buildIndexPlans(collection inspection.MilvusCollectionPlan, table PGVectorT
 		if strings.EqualFold(sourceIndex.TargetIndexType, "flat") {
 			continue
 		}
-		targetIndex := fmt.Sprintf("%s_%s_%s_idx", table.TargetTable, targetColumn, strings.ToLower(sourceIndex.TargetIndexType))
+		targetIndexType := strings.ToLower(sourceIndex.TargetIndexType)
+		if err := validatePGVectorIndexType(targetIndexType); err != nil {
+			return nil, fmt.Errorf("collection %q index for field %q (source value %q): %w", collection.Name, sourceIndex.Field, sourceIndex.TargetIndexType, err)
+		}
+		if err := validatePGVectorIndexOps(sourceIndex.TargetOps); err != nil {
+			return nil, fmt.Errorf("collection %q index for field %q: %w", collection.Name, sourceIndex.Field, err)
+		}
+		targetIndex := fmt.Sprintf("%s_%s_%s_idx", table.TargetTable, targetColumn, targetIndexType)
 		plan := PGVectorIndexPlan{
 			SourceField:     sourceIndex.Field,
 			TargetSchema:    table.TargetSchema,
 			TargetTable:     table.TargetTable,
 			TargetColumn:    targetColumn,
 			TargetIndex:     targetIndex,
-			TargetIndexType: strings.ToLower(sourceIndex.TargetIndexType),
+			TargetIndexType: targetIndexType,
 			TargetOps:       sourceIndex.TargetOps,
 			SupportLevel:    sourceIndex.SupportLevel,
 			Warning:         sourceIndex.Warning,
@@ -243,7 +328,7 @@ func buildIndexPlans(collection inspection.MilvusCollectionPlan, table PGVectorT
 		}
 		indexes = append(indexes, plan)
 	}
-	return indexes
+	return indexes, nil
 }
 
 func buildSchemaSummary(tables []PGVectorTablePlan) PGVectorSchemaSummary {
