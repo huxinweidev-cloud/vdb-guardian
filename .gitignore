@@ -216,3 +216,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local runtime artifact outputs (fingerprints, reports) produced by vdbg runs
+/artifacts/
+
+# Local code review report (session output, not part of the repository)
+/CODE_REVIEW_REPORT.md
