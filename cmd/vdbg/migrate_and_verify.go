@@ -105,6 +105,9 @@ func runMigrateAndVerifyWithSteps(ctx context.Context, args []string, steps migr
 	if err != nil {
 		return migrateAndVerifyResult{}, err
 	}
+	if err := applyMigrateAndVerifyRecordMapping(&options); err != nil {
+		return migrateAndVerifyResult{}, err
+	}
 	if options.ResetTarget {
 		err = steps.ResetTarget(ctx, options)
 		if err != nil {
@@ -194,6 +197,41 @@ func runMigrateAndVerifyWithSteps(ctx context.Context, args []string, steps migr
 		return result, fullRecordErr
 	}
 	return result, nil
+}
+
+// applyMigrateAndVerifyRecordMapping resolves the optional --record-mapping artifact before any
+// orchestration step runs and rewrites the derived source collection and target table in options.
+//
+// Without this rewrite, the migration step would follow the mapping names while reset-target,
+// strict-count, and the fingerprint artifact builders would keep the --source-collection and
+// --target-table flag values, so the command could truncate or verify a table unrelated to the
+// migration. The internal migrate step still re-loads the same mapping and overrides its local
+// copy with identical values, which keeps the single-command migrate path untouched.
+//
+// It returns nil when no mapping path is configured. It returns an error when the mapping artifact
+// is missing, unreadable, blocking, or structurally invalid, so the command fails before touching
+// any database.
+//
+// applyMigrateAndVerifyRecordMapping 在任何编排步骤执行前解析可选的 --record-mapping 产物，
+// 并把 mapping 的 source collection / target table 写回 options 的派生字段。
+//
+// 若不做这次改写，迁移步骤会按 mapping 表名写入数据，而 reset-target、strict-count 和指纹
+// 产物构建仍沿用 --source-collection/--target-table flag 值，可能清空或验证与本次迁移无关的表。
+// migrate 步骤内部仍会再次加载同一 mapping 并以相同值覆盖局部拷贝，因此单命令 migrate 路径不受影响。
+//
+// 未配置 mapping 路径时返回 nil；mapping 文件缺失、不可读、状态为阻塞或结构非法时返回错误，
+// 使命令在接触任何数据库前快速失败。
+func applyMigrateAndVerifyRecordMapping(options *migrateAndVerifyOptions) error {
+	if options.Migrate.RecordMappingPath == "" {
+		return nil
+	}
+	mapping, err := loadMigrateRecordMapping(options.Migrate)
+	if err != nil {
+		return fmt.Errorf("resolve record mapping %q: %w", options.Migrate.RecordMappingPath, err)
+	}
+	options.Migrate.MigrationConfig.SourceCollection = mapping.SourceCollection
+	options.Migrate.MigrationConfig.TargetTable = mapping.TargetTable
+	return nil
 }
 
 func validateMigrateAndVerifyStrictCount(ctx context.Context, options migrateAndVerifyOptions, steps migrateAndVerifySteps, migrationResult migration.VectorMigrationResult) error {

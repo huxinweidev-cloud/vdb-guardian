@@ -212,6 +212,172 @@ func TestRunMigrateAndVerifyPassesCheckpointOptionsToMigration(t *testing.T) {
 	}
 }
 
+func TestRunMigrateAndVerifyUsesRecordMappingNamesForAllVerificationSteps(t *testing.T) {
+	artifactDir := t.TempDir()
+	mappingPath := filepath.Join(artifactDir, "record-mapping.json")
+	mappingPlan := migrateRecordMappingFixture()
+	mappingPlan.Mappings[0].SourceCollection = "products_source"
+	mappingPlan.Mappings[0].TargetTable = "products_target"
+	writeJSONFixture(t, mappingPath, mappingPlan)
+	fake := &fakeMigrateAndVerifySteps{targetCount: 100}
+	result, err := runMigrateAndVerifyWithSteps(context.Background(), []string{
+		"--fixture", "fixture.json",
+		"--milvus-address", "localhost:19530",
+		"--source-collection", "items",
+		"--pgvector-connection-url", "local-placeholder",
+		"--target-table", "items",
+		"--artifact-dir", artifactDir,
+		"--dimension", "8",
+		"--record-mapping", mappingPath,
+		"--reset-target",
+		"--strict-count",
+	}, fake)
+	if err != nil {
+		t.Fatalf("runMigrateAndVerifyWithSteps returned error: %v", err)
+	}
+	if fake.resetTargetTable != "products_target" {
+		t.Fatalf("reset-target should truncate the mapping table, got %q", fake.resetTargetTable)
+	}
+	if fake.countTargetTable != "products_target" {
+		t.Fatalf("strict-count should count the mapping table, got %q", fake.countTargetTable)
+	}
+	if fake.sourceArtifactCollection != "products_source" {
+		t.Fatalf("source fingerprint should read the mapping collection, got %q", fake.sourceArtifactCollection)
+	}
+	if fake.targetArtifactTable != "products_target" {
+		t.Fatalf("target fingerprint should read the mapping table, got %q", fake.targetArtifactTable)
+	}
+	if result.Migration.SourceCollection != "products_source" || result.Migration.TargetTable != "products_target" {
+		t.Fatalf("migration step should receive mapping names, got %+v", result.Migration)
+	}
+}
+
+func TestRunMigrateAndVerifyKeepsFlagCollectionAndTableWithoutRecordMapping(t *testing.T) {
+	fake := &fakeMigrateAndVerifySteps{targetCount: 100}
+	_, err := runMigrateAndVerifyWithSteps(context.Background(), []string{
+		"--fixture", "fixture.json",
+		"--milvus-address", "localhost:19530",
+		"--source-collection", "flag_source",
+		"--pgvector-connection-url", "local-placeholder",
+		"--target-table", "flag_target",
+		"--artifact-dir", t.TempDir(),
+		"--dimension", "8",
+		"--reset-target",
+		"--strict-count",
+	}, fake)
+	if err != nil {
+		t.Fatalf("runMigrateAndVerifyWithSteps returned error: %v", err)
+	}
+	if fake.resetTargetTable != "flag_target" || fake.countTargetTable != "flag_target" || fake.targetArtifactTable != "flag_target" {
+		t.Fatalf("target steps should keep the flag table without a mapping, got %+v", fake)
+	}
+	if fake.sourceArtifactCollection != "flag_source" {
+		t.Fatalf("source fingerprint should keep the flag collection without a mapping, got %q", fake.sourceArtifactCollection)
+	}
+}
+
+func TestRunMigrateAndVerifyFailsBeforeStepsWhenRecordMappingIsInvalid(t *testing.T) {
+	fixtureDir := t.TempDir()
+	blockedPath := filepath.Join(fixtureDir, "blocked-mapping.json")
+	blockedPlan := migrateRecordMappingFixture()
+	blockedPlan.Status = migration.RecordMappingStatusFail
+	writeJSONFixture(t, blockedPath, blockedPlan)
+	malformedPath := filepath.Join(fixtureDir, "malformed-mapping.json")
+	if err := os.WriteFile(malformedPath, []byte("{not json"), 0o600); err != nil {
+		t.Fatalf("write malformed mapping fixture: %v", err)
+	}
+	tests := []struct {
+		name string
+		path string
+		want string
+	}{
+		{name: "missing file", path: filepath.Join(fixtureDir, "missing-mapping.json"), want: "record mapping"},
+		{name: "malformed json", path: malformedPath, want: "record mapping"},
+		{name: "blocking status", path: blockedPath, want: "record mapping status"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &fakeMigrateAndVerifySteps{}
+			_, err := runMigrateAndVerifyWithSteps(context.Background(), []string{
+				"--fixture", "fixture.json",
+				"--milvus-address", "localhost:19530",
+				"--pgvector-connection-url", "local-placeholder",
+				"--artifact-dir", t.TempDir(),
+				"--dimension", "8",
+				"--record-mapping", tt.path,
+				"--reset-target",
+			}, fake)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("expected %q error, got %v", tt.want, err)
+			}
+			if len(fake.calls) != 0 {
+				t.Fatalf("expected no steps to run before mapping failure, got %v", fake.calls)
+			}
+		})
+	}
+}
+
+func TestRunMigrateAndVerifyFailsBeforeStepsWhenRecordMappingIdentifiersAreInvalid(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(plan *migration.RecordMappingPlan)
+		want   string
+	}{
+		{
+			name: "empty target table",
+			mutate: func(plan *migration.RecordMappingPlan) {
+				plan.Mappings[0].TargetTable = ""
+			},
+			want: "target table",
+		},
+		{
+			name: "empty source collection",
+			mutate: func(plan *migration.RecordMappingPlan) {
+				plan.Mappings[0].SourceCollection = ""
+			},
+			want: "source collection",
+		},
+		{
+			name: "source collection with illegal characters",
+			mutate: func(plan *migration.RecordMappingPlan) {
+				plan.Mappings[0].SourceCollection = "items; drop"
+			},
+			want: "source collection",
+		},
+		{
+			name: "target table with illegal characters",
+			mutate: func(plan *migration.RecordMappingPlan) {
+				plan.Mappings[0].TargetTable = "items; drop"
+			},
+			want: "target table",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mappingPath := filepath.Join(t.TempDir(), "record-mapping.json")
+			mappingPlan := migrateRecordMappingFixture()
+			tt.mutate(&mappingPlan)
+			writeJSONFixture(t, mappingPath, mappingPlan)
+			fake := &fakeMigrateAndVerifySteps{}
+			_, err := runMigrateAndVerifyWithSteps(context.Background(), []string{
+				"--fixture", "fixture.json",
+				"--milvus-address", "localhost:19530",
+				"--pgvector-connection-url", "local-placeholder",
+				"--artifact-dir", t.TempDir(),
+				"--dimension", "8",
+				"--record-mapping", mappingPath,
+				"--reset-target",
+			}, fake)
+			if err == nil || !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), "non-empty identifier") {
+				t.Fatalf("expected non-empty identifier error mentioning %q, got %v", tt.want, err)
+			}
+			if len(fake.calls) != 0 {
+				t.Fatalf("expected no steps to run before mapping validation failure, got %v", fake.calls)
+			}
+		})
+	}
+}
+
 func TestParseMigrateAndVerifyOptionsParsesFullRecordCompare(t *testing.T) {
 	options, err := parseMigrateAndVerifyOptions([]string{
 		"--fixture", "fixture.json",
@@ -433,6 +599,8 @@ func TestRunMigrateAndVerifyWithInjectedSteps(t *testing.T) {
 
 func TestRunMigrateAndVerifyRunsFullRecordCompareWhenEnabled(t *testing.T) {
 	artifactDir := t.TempDir()
+	mappingPath := filepath.Join(artifactDir, "record-mapping.json")
+	writeJSONFixture(t, mappingPath, migrateRecordMappingFixture())
 	fake := &fakeMigrateAndVerifySteps{}
 	result, err := runMigrateAndVerifyWithSteps(context.Background(), []string{
 		"--fixture", "fixture.json",
@@ -441,7 +609,7 @@ func TestRunMigrateAndVerifyRunsFullRecordCompareWhenEnabled(t *testing.T) {
 		"--artifact-dir", artifactDir,
 		"--job-id", "mv-smoke",
 		"--dimension", "8",
-		"--record-mapping", "/tmp/record-mapping.json",
+		"--record-mapping", mappingPath,
 		"--full-record-compare",
 	}, fake)
 	if err != nil {
@@ -464,6 +632,8 @@ func TestRunMigrateAndVerifyRunsFullRecordCompareWhenEnabled(t *testing.T) {
 
 func TestRunMigrateAndVerifyPreservesReportsWhenFullRecordCompareFails(t *testing.T) {
 	artifactDir := t.TempDir()
+	mappingPath := filepath.Join(artifactDir, "record-mapping.json")
+	writeJSONFixture(t, mappingPath, migrateRecordMappingFixture())
 	fake := &fakeMigrateAndVerifySteps{fullCompareErr: errors.New("full-record mismatch")}
 	result, err := runMigrateAndVerifyWithSteps(context.Background(), []string{
 		"--fixture", "fixture.json",
@@ -471,7 +641,7 @@ func TestRunMigrateAndVerifyPreservesReportsWhenFullRecordCompareFails(t *testin
 		"--pgvector-connection-url", "local-placeholder",
 		"--artifact-dir", artifactDir,
 		"--dimension", "8",
-		"--record-mapping", "mapping.json",
+		"--record-mapping", mappingPath,
 		"--full-record-compare",
 	}, fake)
 	if err == nil || !strings.Contains(err.Error(), "full-record mismatch") {
@@ -634,23 +804,27 @@ func TestRunMigrateAndVerifyStopsOnStepError(t *testing.T) {
 }
 
 type fakeMigrateAndVerifySteps struct {
-	calls                 []string
-	resetTarget           bool
-	migrated              bool
-	sourceBuilt           bool
-	targetBuilt           bool
-	compared              bool
-	fullSourceBuilt       bool
-	fullTargetBuilt       bool
-	fullCompared          bool
-	targetCount           int64
-	resetErr              error
-	migrateErr            error
-	consistencyScore      float64
-	fingerprintDistance   float64
-	fullCompareErr        error
-	migrateCheckpointPath string
-	migrateResumeFromPath string
+	calls                    []string
+	resetTarget              bool
+	migrated                 bool
+	sourceBuilt              bool
+	targetBuilt              bool
+	compared                 bool
+	fullSourceBuilt          bool
+	fullTargetBuilt          bool
+	fullCompared             bool
+	targetCount              int64
+	resetErr                 error
+	migrateErr               error
+	consistencyScore         float64
+	fingerprintDistance      float64
+	fullCompareErr           error
+	migrateCheckpointPath    string
+	migrateResumeFromPath    string
+	resetTargetTable         string
+	countTargetTable         string
+	sourceArtifactCollection string
+	targetArtifactTable      string
 }
 
 func (f *fakeMigrateAndVerifySteps) ResetTarget(ctx context.Context, options migrateAndVerifyOptions) error {
@@ -662,6 +836,7 @@ func (f *fakeMigrateAndVerifySteps) ResetTarget(ctx context.Context, options mig
 	}
 	f.calls = append(f.calls, "reset-target")
 	f.resetTarget = true
+	f.resetTargetTable = options.Migrate.MigrationConfig.TargetTable
 	return nil
 }
 
@@ -693,6 +868,7 @@ func (f *fakeMigrateAndVerifySteps) CountTarget(ctx context.Context, options mig
 		return 0, err
 	}
 	f.calls = append(f.calls, "count-target")
+	f.countTargetTable = options.Migrate.MigrationConfig.TargetTable
 	return f.targetCount, nil
 }
 
@@ -702,6 +878,7 @@ func (f *fakeMigrateAndVerifySteps) BuildSourceArtifact(ctx context.Context, opt
 	}
 	f.calls = append(f.calls, "build-source")
 	f.sourceBuilt = strings.HasSuffix(outputPath, "-source-fingerprint.json")
+	f.sourceArtifactCollection = options.Migrate.MigrationConfig.SourceCollection
 	return nil
 }
 
@@ -711,6 +888,7 @@ func (f *fakeMigrateAndVerifySteps) BuildTargetArtifact(ctx context.Context, opt
 	}
 	f.calls = append(f.calls, "build-target")
 	f.targetBuilt = strings.HasSuffix(outputPath, "-target-fingerprint.json")
+	f.targetArtifactTable = options.Migrate.MigrationConfig.TargetTable
 	return nil
 }
 

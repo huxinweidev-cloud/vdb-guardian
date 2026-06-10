@@ -130,12 +130,12 @@ When checkpointing is enabled, the Markdown report includes a `Checkpoint / resu
 - `--pgvector-connection-url`: PostgreSQL connection URL. Redact this in logs and docs.
 - `--artifact-dir`: directory for source, target, and result artifacts.
 - `--dimension`: expected vector dimension.
-- `--record-mapping`: optional `vdbg map-migration-records` JSON path. When supplied, the migration step uses the mapping artifact for full-record execution before fingerprint verification. Required when `--full-record-compare` is enabled.
+- `--record-mapping`: optional `vdbg map-migration-records` JSON path. When supplied, the migration step uses the mapping artifact for full-record execution before fingerprint verification, and the mapping's source collection and target table take effect for every step — target reset, strict count, source/target fingerprint artifacts, and full-record artifacts — overriding the `--source-collection` and `--target-table` flags. The command fails before any step runs when the mapping artifact is missing, unreadable, or blocking. Required when `--full-record-compare` is enabled.
 
 ## Defaults
 
-- `--source-collection`: `items`
-- `--target-table`: `items`
+- `--source-collection`: `items`. Overridden by the mapping's source collection when `--record-mapping` is supplied.
+- `--target-table`: `items`. Overridden by the mapping's target table when `--record-mapping` is supplied.
 - `--milvus-id-field`: `id`
 - `--milvus-vector-field`: `embedding`
 - `--pgvector-id-column`: `id`

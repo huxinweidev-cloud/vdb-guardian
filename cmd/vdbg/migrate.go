@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"regexp"
 
 	"github.com/h3xwave/vdb-guardian/internal/connectors"
 	"github.com/h3xwave/vdb-guardian/internal/migration"
@@ -305,7 +306,45 @@ func loadMigrateRecordMapping(options migrateOptions) (*migration.CollectionReco
 	if collection.PrimaryKey == nil || collection.Vector == nil {
 		return nil, fmt.Errorf("record mapping is missing primary key or vector mapping")
 	}
+	if err := validateMigrateRecordMappingIdentifier("source collection", collection.SourceCollection); err != nil {
+		return nil, err
+	}
+	if err := validateMigrateRecordMappingIdentifier("target table", collection.TargetTable); err != nil {
+		return nil, err
+	}
 	return &collection, nil
+}
+
+// migrateRecordMappingIdentifierPattern mirrors the unexported
+// vectorMigrationIdentifierPattern in internal/migration. The migration package
+// does not export its identifier validation, so the CLI keeps an equivalent
+// pattern to reject mapping names the migration runner would refuse or silently
+// replace with defaults. Both patterns must stay in sync.
+//
+// migrateRecordMappingIdentifierPattern 与 internal/migration 中未导出的
+// vectorMigrationIdentifierPattern 保持一致。migration 包未导出标识符校验入口，
+// 因此 CLI 层维护等价正则，提前拒绝迁移 runner 会拒绝或回退为默认值的名字。
+// 两处正则必须保持同步。
+var migrateRecordMappingIdentifierPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// validateMigrateRecordMappingIdentifier rejects record mapping collection and
+// table names that are empty or contain characters outside the migration
+// identifier constraint.
+//
+// Without this check, a hand-edited mapping artifact with status "pass" but an
+// empty target_table would make migrate-and-verify truncate the flag-named
+// table while the migration itself falls back to the "items" default, so
+// reset-target and the write path would point at different tables.
+//
+// validateMigrateRecordMappingIdentifier 拒绝为空或包含非法字符的 record mapping
+// 集合名/表名。若缺少该校验，status 为 pass 但 target_table 为空的手改工件会让
+// migrate-and-verify 截断 flag 指定的表，而迁移内部又回退到默认表 "items"，
+// 导致清空与写入指向不同的表。
+func validateMigrateRecordMappingIdentifier(label string, value string) error {
+	if !migrateRecordMappingIdentifierPattern.MatchString(value) {
+		return fmt.Errorf("record mapping %s must be a non-empty identifier matching %s, got %q", label, migrateRecordMappingIdentifierPattern.String(), value)
+	}
+	return nil
 }
 
 func readMigrateJSONFile(path string, out any) error {

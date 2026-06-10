@@ -88,12 +88,12 @@ full_record_compare: /tmp/vdb-guardian-run/migrate-and-verify-smoke-full-record-
 - `--pgvector-connection-url`: PostgreSQL 连接 URL。请在日志和文档中对该信息进行脱敏处理。
 - `--artifact-dir`: 用于存放源端、目标端和比对结果产物文件的目录。
 - `--dimension`: 预期的向量维度。
-- `--record-mapping`: 可选的 `vdbg map-migration-records` JSON 路径。提供后，迁移步骤会在指纹验证前根据 mapping artifact 执行 full-record migration。启用 `--full-record-compare` 时该参数必填。
+- `--record-mapping`: 可选的 `vdbg map-migration-records` JSON 路径。提供后，迁移步骤会在指纹验证前根据 mapping artifact 执行 full-record migration，且 mapping 中的 source collection / target table 对全部步骤生效——目标表清空（reset-target）、strict-count 行数校验、源/目标指纹产物以及 full-record 产物都会使用 mapping 表名，并覆盖 `--source-collection` 和 `--target-table` flag。当 mapping 文件缺失、不可读或状态为阻塞时，命令会在执行任何步骤之前直接失败。启用 `--full-record-compare` 时该参数必填。
 
 ## 默认值 (Defaults)
 
-- `--source-collection`: `items`
-- `--target-table`: `items`
+- `--source-collection`: `items`。提供 `--record-mapping` 时，会被 mapping 中的 source collection 覆盖。
+- `--target-table`: `items`。提供 `--record-mapping` 时，会被 mapping 中的 target table 覆盖。
 - `--milvus-id-field`: `id`
 - `--milvus-vector-field`: `embedding`
 - `--pgvector-id-column`: `id`
