@@ -170,6 +170,8 @@ go run ./cmd/vdbg migrate-and-verify \
 
 只有批次写入成功后才会推进 checkpoint。Markdown 和 diagnostic JSON reports 会包含 `write_mode_requested`、`write_mode_used`、`copy_batches`、`batch_upsert_batches` 和 `copy_fallbacks`。当 completed batches 同时使用 COPY 和 batch upsert 时，`write_mode_used` 为 `mixed`，例如发生 `auto` fallback 的运行。
 
+本地真实服务覆盖中，保留 `make smoke-migration-copy` 作为小型 `id + vector` fixture 的快速 COPY gate；当修改 mapped scalar、dynamic metadata、partition metadata、renamed mapping、COPY、full-record compare 或 target reconciliation 行为时，运行 opt-in 的 `make smoke-migration-copy-complex` gate。复杂 smoke 使用 `testdata/migration/synthetic-complex.json`、一次性 `deployments/docker-compose.migration.yml` 栈、保留的 `/tmp` artifacts、`0600` artifact 权限检查、连接信息脱敏日志和生成 artifact secret scan。不要将它指向生产数据库；它也有意不纳入普通 `make test`。
+
 ## 支持范围 (Scope)
 
 目前已实现：

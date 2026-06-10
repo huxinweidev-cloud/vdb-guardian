@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
+	"github.com/h3xwave/vdb-guardian/internal/artifacts"
 	"github.com/h3xwave/vdb-guardian/internal/connectors"
 	"github.com/h3xwave/vdb-guardian/internal/engine"
 	"github.com/h3xwave/vdb-guardian/internal/jobs"
@@ -39,6 +41,8 @@ type migrateAndVerifyResult struct {
 	Verification             jobs.VerificationResult
 	MarkdownReportPath       string
 	DiagnosticJSONReportPath string
+	HTMLReportPath           string
+	ArtifactManifestPath     string
 	SourceFullRecordPath     string
 	TargetFullRecordPath     string
 	FullRecordComparePath    string
@@ -86,6 +90,8 @@ func runMigrateAndVerifyCommand(ctx context.Context, args []string) error {
 	fmt.Printf("result: %s\n", result.Verification.ResultPath)
 	fmt.Printf("report: %s\n", result.MarkdownReportPath)
 	fmt.Printf("diagnostic_report: %s\n", result.DiagnosticJSONReportPath)
+	fmt.Printf("html_report: %s\n", result.HTMLReportPath)
+	fmt.Printf("artifact_manifest: %s\n", result.ArtifactManifestPath)
 	if result.FullRecordComparePath != "" {
 		fmt.Printf("source_full_records: %s\n", result.SourceFullRecordPath)
 		fmt.Printf("target_full_records: %s\n", result.TargetFullRecordPath)
@@ -133,8 +139,7 @@ func runMigrateAndVerifyWithSteps(ctx context.Context, args []string, steps migr
 		return migrateAndVerifyResult{}, err
 	}
 	fullRecordPaths, fullRecordErr := runMigrateAndVerifyFullRecordCompare(ctx, options, steps)
-	reportPath := filepath.Join(options.ArtifactDir, options.JobID+"-report.md")
-	if err := writeMigrateAndVerifyMarkdownReport(reportPath, reporting.MigrateAndVerifyReport{
+	baseReport := reporting.MigrateAndVerifyReport{
 		JobID:                    options.JobID,
 		State:                    verification.State,
 		Migration:                migrationResult,
@@ -150,31 +155,22 @@ func runMigrateAndVerifyWithSteps(ctx context.Context, args []string, steps migr
 		FullRecordComparePath:    fullRecordPaths.Compare,
 		CheckpointPath:           options.Migrate.CheckpointPath,
 		ResumeFromPath:           options.Migrate.ResumeFromPath,
-	}); err != nil {
+	}
+	reportPath := filepath.Join(options.ArtifactDir, options.JobID+"-report.md")
+	if err := writeMigrateAndVerifyMarkdownReport(reportPath, baseReport); err != nil {
 		return migrateAndVerifyResult{}, err
 	}
-	diagnosticReportPath := filepath.Join(options.ArtifactDir, options.JobID+"-diagnostic-report.json")
-	if err := writeMigrateAndVerifyDiagnosticJSONReport(diagnosticReportPath, reporting.MigrateAndVerifyDiagnosticReport{
-		MigrateAndVerifyReport: reporting.MigrateAndVerifyReport{
-			JobID:                    options.JobID,
-			State:                    verification.State,
-			Migration:                migrationResult,
-			Output:                   verification.Output,
-			SourceFingerprintPath:    sourcePath,
-			TargetFingerprintPath:    targetPath,
-			ResultPath:               verification.ResultPath,
-			ResetTarget:              options.ResetTarget,
-			StrictCount:              options.StrictCount,
-			FullRecordCompareEnabled: options.FullRecordCompare,
-			SourceFullRecordPath:     fullRecordPaths.Source,
-			TargetFullRecordPath:     fullRecordPaths.Target,
-			FullRecordComparePath:    fullRecordPaths.Compare,
-			CheckpointPath:           options.Migrate.CheckpointPath,
-			ResumeFromPath:           options.Migrate.ResumeFromPath,
-		},
+	diagnosticReport := reporting.MigrateAndVerifyDiagnosticReport{
+		MigrateAndVerifyReport: baseReport,
 		MinConsistencyScore:    options.MinConsistencyScore,
 		MaxFingerprintDistance: options.MaxFingerprintDistance,
-	}); err != nil {
+	}
+	diagnosticReportPath := filepath.Join(options.ArtifactDir, options.JobID+"-diagnostic-report.json")
+	if err := writeMigrateAndVerifyDiagnosticJSONReport(diagnosticReportPath, diagnosticReport); err != nil {
+		return migrateAndVerifyResult{}, err
+	}
+	htmlReportPath, manifestPath, err := writeMigrateAndVerifyProductizedReports(ctx, options.ArtifactDir, diagnosticReport)
+	if err != nil {
 		return migrateAndVerifyResult{}, err
 	}
 	if err := validateMigrateAndVerifyThresholds(options, verification, reportPath); err != nil {
@@ -187,6 +183,8 @@ func runMigrateAndVerifyWithSteps(ctx context.Context, args []string, steps migr
 		Verification:             verification,
 		MarkdownReportPath:       reportPath,
 		DiagnosticJSONReportPath: diagnosticReportPath,
+		HTMLReportPath:           htmlReportPath,
+		ArtifactManifestPath:     manifestPath,
 		SourceFullRecordPath:     fullRecordPaths.Source,
 		TargetFullRecordPath:     fullRecordPaths.Target,
 		FullRecordComparePath:    fullRecordPaths.Compare,
@@ -268,6 +266,63 @@ func writeMigrateAndVerifyDiagnosticJSONReport(path string, report reporting.Mig
 		return fmt.Errorf("write migrate-and-verify diagnostic report %q: %w", path, err)
 	}
 	return nil
+}
+
+func writeMigrateAndVerifyProductizedReports(ctx context.Context, artifactDir string, report reporting.MigrateAndVerifyDiagnosticReport) (string, string, error) {
+	manifestPath, err := artifacts.ManifestPath(report.JobID)
+	if err != nil {
+		return "", "", err
+	}
+	store, err := artifacts.NewLocalStore(artifactDir)
+	if err != nil {
+		return "", "", err
+	}
+	htmlLogicalPath := fmt.Sprintf("jobs/%s/reports/report.html", report.JobID)
+	manifestEntries := make([]artifacts.ArtifactManifestEntry, 0, 3)
+	htmlReport, err := reporting.RenderMigrateAndVerifyHTML(reporting.MigrateAndVerifyHTMLReport{
+		MigrateAndVerifyDiagnosticReport: report,
+		ArtifactLinks: []reporting.MigrateAndVerifyHTMLArtifactLink{
+			{Label: "HTML report", Path: htmlLogicalPath},
+			{Label: "Diagnostic JSON", Path: fmt.Sprintf("jobs/%s/reports/diagnostic-report.json", report.JobID)},
+		},
+	})
+	if err != nil {
+		return "", "", err
+	}
+	if err := store.Put(ctx, htmlLogicalPath, []byte(htmlReport)); err != nil {
+		return "", "", fmt.Errorf("write productized HTML report: %w", err)
+	}
+	htmlEntry, err := artifacts.NewArtifactManifestEntry("html_report", htmlLogicalPath, "text/html; charset=utf-8", "html_report", []byte(htmlReport), artifacts.RedactionReportSafe, artifacts.RetentionReport)
+	if err != nil {
+		return "", "", err
+	}
+	manifestEntries = append(manifestEntries, htmlEntry)
+
+	diagnosticData, err := reporting.RenderMigrateAndVerifyDiagnosticJSON(report)
+	if err != nil {
+		return "", "", err
+	}
+	diagnosticLogicalPath := fmt.Sprintf("jobs/%s/reports/diagnostic-report.json", report.JobID)
+	if err := store.Put(ctx, diagnosticLogicalPath, diagnosticData); err != nil {
+		return "", "", fmt.Errorf("write productized diagnostic report: %w", err)
+	}
+	diagnosticEntry, err := artifacts.NewArtifactManifestEntry("diagnostic_report", diagnosticLogicalPath, "application/json", "diagnostic_report", diagnosticData, artifacts.RedactionSafeSummary, artifacts.RetentionDiagnostic)
+	if err != nil {
+		return "", "", err
+	}
+	manifestEntries = append(manifestEntries, diagnosticEntry)
+
+	manifest := artifacts.ArtifactManifest{
+		SchemaVersion: artifacts.ArtifactManifestSchemaVersion,
+		JobID:         report.JobID,
+		CreatedAt:     time.Now().UTC(),
+		Artifacts:     manifestEntries,
+	}
+	manifestPath, err = artifacts.WriteArtifactManifest(ctx, store, manifest)
+	if err != nil {
+		return "", "", err
+	}
+	return filepath.Join(artifactDir, filepath.FromSlash(htmlLogicalPath)), filepath.Join(artifactDir, filepath.FromSlash(manifestPath)), nil
 }
 
 func validateMigrateAndVerifyThresholds(options migrateAndVerifyOptions, verification jobs.VerificationResult, reportPath string) error {

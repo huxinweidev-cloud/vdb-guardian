@@ -11,6 +11,7 @@ build pgvector target fingerprint artifact
 compare artifacts through the Python engine
 optionally build source/target full-record artifacts and compare full-record equality
 render Markdown and diagnostic JSON reports
+render a static HTML report and local artifact manifest
 ```
 
 The command assumes both databases are already running and reachable. It does not start Docker or provision services.
@@ -66,10 +67,52 @@ target_fingerprint: /tmp/vdb-guardian-run/migrate-and-verify-smoke-target-finger
 result: /tmp/vdb-guardian-run/migrate-and-verify-smoke-result.json
 report: /tmp/vdb-guardian-run/migrate-and-verify-smoke-report.md
 diagnostic_report: /tmp/vdb-guardian-run/migrate-and-verify-smoke-diagnostic-report.json
+html_report: /tmp/vdb-guardian-run/jobs/migrate-and-verify-smoke/reports/report.html
+artifact_manifest: /tmp/vdb-guardian-run/jobs/migrate-and-verify-smoke/artifact-manifest.json
 source_full_records: /tmp/vdb-guardian-run/migrate-and-verify-smoke-source-full-records.json
 target_full_records: /tmp/vdb-guardian-run/migrate-and-verify-smoke-target-full-records.json
 full_record_compare: /tmp/vdb-guardian-run/migrate-and-verify-smoke-full-record-compare.json
 ```
+
+The legacy flat Markdown, diagnostic JSON, fingerprint, result, and full-record paths remain unchanged. The productized report layout is additive and currently writes:
+
+- `jobs/<job-id>/reports/report.html`: a static, self-contained HTML report with escaped run identity, summary metrics, write-mode metrics, explainable difference text, safety notes, and report-safe artifact links.
+- `jobs/<job-id>/reports/diagnostic-report.json`: a productized copy of the diagnostic JSON for manifest-based linking.
+- `jobs/<job-id>/artifact-manifest.json`: a deterministic local artifact index using logical paths, sizes, SHA-256 checksums, media types, redaction classification, and retention classes.
+
+Productized artifact files are written with `0600` permissions under private local-store directories. Manifest entries use logical paths instead of host absolute paths and must not contain credentials, connection URLs, raw vectors, or row payloads. Retention cleanup is explicit and two-step: generate a dry-run plan with `plan-artifact-retention`, review and back up the plan plus each referenced `artifact-manifest.json`, then run `cleanup-artifacts` with `--confirm-delete-artifacts`. No scheduler, automatic deletion, or built-in undo is implemented.
+
+## Artifact retention cleanup
+
+`vdbg plan-artifact-retention` produces a dry-run JSON plan and never deletes files:
+
+```bash
+go run ./cmd/vdbg plan-artifact-retention \
+  --artifact-dir /tmp/vdb-guardian-run \
+  --older-than 168h \
+  --keep-last 5 \
+  --retention-class diagnostic \
+  --retention-class intermediate \
+  --output /tmp/vdb-guardian-run/artifact-retention-plan.json
+```
+
+The planner reads `jobs/<job-id>/artifact-manifest.json`, selects only manifest-listed artifacts, reports unmanaged files for operator review, and writes the plan with `0600` permissions. It refuses unsafe manifest paths and does not delete orphan files.
+
+After reviewing the plan, run cleanup with an explicit destructive confirmation flag:
+
+Before running the destructive command, copy the dry-run plan, every referenced `jobs/<job-id>/artifact-manifest.json`, and any artifacts that must remain recoverable to backup storage outside `--artifact-dir`. The cleanup result report is audit evidence, not a restore source: it records what was deleted or skipped, but it does not contain deleted file contents.
+
+```bash
+go run ./cmd/vdbg cleanup-artifacts \
+  --artifact-dir /tmp/vdb-guardian-run \
+  --plan /tmp/vdb-guardian-run/artifact-retention-plan.json \
+  --output /tmp/vdb-guardian-run/artifact-cleanup-result.json \
+  --confirm-delete-artifacts
+```
+
+Cleanup revalidates every logical path under `--artifact-dir`, rejects traversal/absolute/backslash/drive/home-relative paths, re-opens each referenced manifest, verifies the manifest size/SHA-256 and manifest entry contents, skips symlink candidates, checks artifact size and SHA-256 before deletion, deletes files only, and writes a `0600` result report. If a candidate or its manifest changed after planning, it is skipped rather than deleted.
+
+There is no safe undo after `cleanup-artifacts` deletes a file. You can restore only from external backups, filesystem snapshots, or retained copies made before cleanup. The dry-run plan and manifest backups help identify exactly which logical paths, sizes, SHA-256 checksums, retention classes, and job IDs need restoration, but they cannot recreate bytes that were permanently removed. Unmanaged orphan files are never deleted by this command; investigate or back them up separately if they matter.
 
 When checkpointing is enabled, the Markdown report includes a `Checkpoint / resume` section and the diagnostic JSON includes:
 
@@ -167,7 +210,9 @@ Modes and safety semantics:
 - `copy` writes each batch through a staging table, a transaction, PostgreSQL `COPY`, and a merge/upsert into the target table. Explicit `copy` does not fallback; a COPY, schema, validation, or context failure fails the batch.
 - `auto` tries COPY first and falls back to `batch-upsert` only for recoverable COPY execution failures. The classifier is intentionally conservative and does not fallback for validation/schema/context failures.
 
-No checkpoint is advanced until the batch write succeeds. The Markdown and diagnostic JSON reports include `write_mode_requested`, `write_mode_used`, `copy_batches`, `batch_upsert_batches`, and `copy_fallbacks`. `write_mode_used` is `mixed` when completed batches used both COPY and batch upsert, for example after an `auto` fallback.
+Only complete successful migrations advance checkpoint state. The Markdown and diagnostic JSON reports include `write_mode_requested`, `write_mode_used`, `copy_batches`, `batch_upsert_batches`, and `copy_fallbacks`. `write_mode_used` is `mixed` when completed batches used both COPY and batch upsert, for example after an `auto` fallback.
+
+For local real-service coverage, keep `make smoke-migration-copy` as the fast COPY gate for the small `id + vector` fixture and run the opt-in `make smoke-migration-copy-complex` gate when changing mapped scalar, dynamic metadata, partition metadata, renamed mapping, COPY, full-record compare, or target reconciliation behavior. The complex smoke uses `testdata/migration/synthetic-complex.json`, the disposable `deployments/docker-compose.migration.yml` stack, retained `/tmp` artifacts, `0600` artifact checks, redacted connection logging, and generated-artifact secret scanning. It must not be pointed at production databases and is intentionally excluded from ordinary `make test`.
 
 ## Scope
 
@@ -179,6 +224,8 @@ Implemented:
 - Artifact comparison through the Python engine.
 - Markdown report rendering at `<artifact-dir>/<job-id>-report.md`.
 - Machine-readable diagnostic JSON rendering at `<artifact-dir>/<job-id>-diagnostic-report.json`.
+- Static HTML report rendering at `<artifact-dir>/jobs/<job-id>/reports/report.html`.
+- Local artifact manifest rendering at `<artifact-dir>/jobs/<job-id>/artifact-manifest.json`.
 - Summary output with record counts and primary consistency metrics.
 - Optional `--reset-target` cleanup to truncate the pgvector target table before migration.
 - Optional `--strict-count` validation to fail on target row count mismatches after migration.

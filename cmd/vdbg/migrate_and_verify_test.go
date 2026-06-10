@@ -372,6 +372,40 @@ func TestRunMigrateAndVerifyWithInjectedSteps(t *testing.T) {
 	if result.DiagnosticJSONReportPath != filepath.Join(artifactDir, "mv-smoke-diagnostic-report.json") {
 		t.Fatalf("unexpected diagnostic JSON report path: %s", result.DiagnosticJSONReportPath)
 	}
+	if result.HTMLReportPath != filepath.Join(artifactDir, "jobs", "mv-smoke", "reports", "report.html") {
+		t.Fatalf("unexpected HTML report path: %s", result.HTMLReportPath)
+	}
+	if result.ArtifactManifestPath != filepath.Join(artifactDir, "jobs", "mv-smoke", "artifact-manifest.json") {
+		t.Fatalf("unexpected artifact manifest path: %s", result.ArtifactManifestPath)
+	}
+	htmlInfo, err := os.Stat(result.HTMLReportPath)
+	if err != nil {
+		t.Fatalf("expected HTML report to be written: %v", err)
+	}
+	if htmlInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("expected HTML report mode 0600, got %o", htmlInfo.Mode().Perm())
+	}
+	manifestInfo, err := os.Stat(result.ArtifactManifestPath)
+	if err != nil {
+		t.Fatalf("expected artifact manifest to be written: %v", err)
+	}
+	if manifestInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("expected artifact manifest mode 0600, got %o", manifestInfo.Mode().Perm())
+	}
+	htmlData, err := os.ReadFile(result.HTMLReportPath)
+	if err != nil {
+		t.Fatalf("expected HTML report to be readable: %v", err)
+	}
+	if !strings.Contains(string(htmlData), "vdb-guardian migrate-and-verify report") || !strings.Contains(string(htmlData), "Quality gates passed") {
+		t.Fatalf("unexpected HTML report contents:\n%s", string(htmlData))
+	}
+	manifestData, err := os.ReadFile(result.ArtifactManifestPath)
+	if err != nil {
+		t.Fatalf("expected artifact manifest to be readable: %v", err)
+	}
+	if !strings.Contains(string(manifestData), "\"schema_version\": \"artifact-manifest/v1\"") || !strings.Contains(string(manifestData), "\"html_report\"") {
+		t.Fatalf("unexpected artifact manifest contents:\n%s", string(manifestData))
+	}
 	reportData, err := os.ReadFile(result.MarkdownReportPath)
 	if err != nil {
 		t.Fatalf("expected markdown report to be written: %v", err)
