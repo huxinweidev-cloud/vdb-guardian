@@ -1,0 +1,200 @@
+{
+  "seed": 20260516,
+  "dimension": 8,
+  "record_count": 12,
+  "query_count": 2,
+  "metric": "cosine",
+  "records": [
+    {
+      "id": "vec-complex-001",
+      "vector": [0.5000, 0.2500, -0.2500, 0.1250, -0.1250, 0.3750, -0.3750, 0.6250],
+      "title": "complex smoke item 001",
+      "price": 10.50,
+      "quantity": 3,
+      "active": true,
+      "category": "books",
+      "dynamic_metadata": {
+        "tags": ["copy", "scalar", "tenant-a"],
+        "attributes": {"rank": 1, "fragile": false},
+        "source": "synthetic-complex"
+      },
+      "partition": "tenant_a"
+    },
+    {
+      "id": "vec-complex-002",
+      "vector": [-0.3750, 0.6250, 0.1250, -0.5000, 0.2500, -0.1250, 0.3750, -0.2500],
+      "title": "complex smoke item 002",
+      "price": 12.25,
+      "quantity": 5,
+      "active": false,
+      "category": "tools",
+      "dynamic_metadata": {
+        "tags": ["copy", "bool", "tenant-b"],
+        "attributes": {"rank": 2, "fragile": true},
+        "discounts": [0.05, 0.10]
+      },
+      "partition": "tenant_b"
+    },
+    {
+      "id": "vec-complex-003",
+      "vector": [0.1250, -0.5000, 0.6250, 0.3750, -0.2500, 0.2500, -0.1250, 0.5000],
+      "title": "complex smoke item 003",
+      "price": 8.75,
+      "quantity": 0,
+      "active": true,
+      "category": null,
+      "dynamic_metadata": {
+        "tags": ["copy", "null-category"],
+        "attributes": {"rank": 3, "fragile": false},
+        "optional_note": null,
+        "nullable_note": null
+      },
+      "partition": "tenant_a"
+    },
+    {
+      "id": "vec-complex-004",
+      "vector": [0.6250, -0.1250, 0.3750, -0.3750, 0.5000, -0.2500, 0.1250, -0.5000],
+      "title": "complex smoke item 004",
+      "price": 21.00,
+      "quantity": 9,
+      "active": true,
+      "category": "kitchen",
+      "dynamic_metadata": {
+        "tags": ["copy", "partition"],
+        "attributes": {"rank": 4, "fragile": true},
+        "dimensions": {"width": 2, "height": 5}
+      },
+      "partition": "tenant_b"
+    },
+    {
+      "id": "vec-complex-005",
+      "vector": [-0.2500, 0.3750, -0.5000, 0.6250, 0.1250, -0.3750, 0.5000, -0.1250],
+      "title": "complex smoke item 005",
+      "price": 5.99,
+      "quantity": 12,
+      "active": false,
+      "category": "garden",
+      "dynamic_metadata": {
+        "tags": ["copy", "renamed-field"],
+        "attributes": {"rank": 5, "fragile": false},
+        "aliases": ["sku-005", "fixture-005"]
+      },
+      "partition": "tenant_a"
+    },
+    {
+      "id": "vec-complex-006",
+      "vector": [0.3750, 0.5000, -0.1250, -0.2500, 0.6250, 0.1250, -0.5000, 0.2500],
+      "title": "complex smoke item 006",
+      "price": 15.40,
+      "quantity": 1,
+      "active": true,
+      "category": "electronics",
+      "dynamic_metadata": {
+        "tags": ["copy", "jsonb"],
+        "attributes": {"rank": 6, "fragile": true},
+        "warranty": {"months": 24, "region": "local"}
+      },
+      "partition": "tenant_b"
+    },
+    {
+      "id": "vec-complex-007",
+      "vector": [-0.1250, -0.3750, 0.5000, 0.2500, -0.5000, 0.6250, 0.3750, -0.2500],
+      "title": "complex smoke item 007",
+      "price": 18.80,
+      "quantity": 7,
+      "active": false,
+      "category": null,
+      "dynamic_metadata": {
+        "tags": ["copy", "second-null"],
+        "attributes": {"rank": 7, "fragile": false},
+        "review": {"score": 4.5, "labels": ["stable", "local"]}
+      },
+      "partition": "tenant_a"
+    },
+    {
+      "id": "vec-complex-008",
+      "vector": [0.2500, -0.6250, -0.3750, 0.5000, -0.1250, 0.1250, 0.6250, -0.2500],
+      "title": "complex smoke item 008",
+      "price": 32.10,
+      "quantity": 4,
+      "active": true,
+      "category": "office",
+      "dynamic_metadata": {
+        "tags": ["copy", "office"],
+        "attributes": {"rank": 8, "fragile": false},
+        "bundle": {"items": ["pen", "paper"]}
+      },
+      "partition": "tenant_b"
+    },
+    {
+      "id": "vec-complex-009",
+      "vector": [-0.5000, 0.1250, 0.2500, -0.6250, 0.3750, 0.5000, -0.2500, 0.1250],
+      "title": "complex smoke item 009",
+      "price": 2.49,
+      "quantity": 30,
+      "active": true,
+      "category": "stationery",
+      "dynamic_metadata": {
+        "tags": ["copy", "high-quantity"],
+        "attributes": {"rank": 9, "fragile": false},
+        "warehouse": {"zone": "a", "bin": 9}
+      },
+      "partition": "tenant_a"
+    },
+    {
+      "id": "vec-complex-010",
+      "vector": [0.1250, 0.2500, -0.6250, 0.3750, 0.5000, -0.5000, 0.2500, -0.1250],
+      "title": "complex smoke item 010",
+      "price": 44.00,
+      "quantity": 2,
+      "active": false,
+      "category": "appliances",
+      "dynamic_metadata": {
+        "tags": ["copy", "inactive"],
+        "attributes": {"rank": 10, "fragile": true},
+        "audit": {"created_by": "synthetic", "sequence": 10}
+      },
+      "partition": "tenant_b"
+    },
+    {
+      "id": "vec-complex-011",
+      "vector": [0.5000, -0.2500, 0.1250, 0.6250, -0.3750, -0.1250, 0.2500, -0.5000],
+      "title": "complex smoke item 011",
+      "price": 27.35,
+      "quantity": 6,
+      "active": true,
+      "category": "fitness",
+      "dynamic_metadata": {
+        "tags": ["copy", "fitness"],
+        "attributes": {"rank": 11, "fragile": false},
+        "ratings": [5, 4, 5]
+      },
+      "partition": "tenant_a"
+    },
+    {
+      "id": "vec-complex-012",
+      "vector": [-0.6250, -0.1250, 0.3750, 0.2500, -0.5000, 0.5000, -0.2500, 0.1250],
+      "title": "complex smoke item 012",
+      "price": 60.60,
+      "quantity": 8,
+      "active": false,
+      "category": "outdoor",
+      "dynamic_metadata": {
+        "tags": ["copy", "tenant-b", "final"],
+        "attributes": {"rank": 12, "fragile": true},
+        "shipping": {"methods": ["ground", "pickup"], "hazmat": false}
+      },
+      "partition": "tenant_b"
+    }
+  ],
+  "queries": [
+    {
+      "id": "query-complex-001",
+      "vector": [0.2500, 0.5000, -0.1250, 0.3750, -0.2500, 0.6250, -0.5000, 0.1250]
+    },
+    {
+      "id": "query-complex-002",
+      "vector": [-0.3750, 0.1250, 0.6250, -0.2500, 0.5000, -0.1250, 0.2500, -0.5000]
+    }
+  ]
+}

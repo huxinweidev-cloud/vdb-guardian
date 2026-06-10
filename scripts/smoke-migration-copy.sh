@@ -9,8 +9,8 @@ PG_PORT="${VDB_GUARDIAN_POSTGRES_PORT:-15432}"
 export VDB_GUARDIAN_POSTGRES_PORT="${PG_PORT}"
 PG_PASSWORD="${VDB_GUARDIAN_POSTGRES_PASSWORD:-vdb_guardian_local_password}"
 PG_URL="${VDB_GUARDIAN_LOCAL_PG_URL:-postgres://vdb_guardian:${PG_PASSWORD}@localhost:${PG_PORT}/vdb_guardian?sslmode=disable}"
-COLLECTION="${VDBG_SMOKE_COLLECTION:-items}"
-TARGET_TABLE="${VDBG_SMOKE_TARGET_TABLE:-items}"
+COLLECTION="${VDBG_SMOKE_COLLECTION:-items_copy_smoke}"
+TARGET_TABLE="${VDBG_SMOKE_TARGET_TABLE:-items_copy_smoke}"
 JOB_ID="${VDBG_SMOKE_JOB_ID:-copy-smoke}"
 BATCH_SIZE="${VDBG_SMOKE_BATCH_SIZE:-25}"
 DIMENSION="${VDBG_SMOKE_DIMENSION:-8}"
@@ -213,7 +213,7 @@ print(
 )
 PY
 
-row_count="$(docker compose -f "${COMPOSE_FILE}" exec -T postgres-pgvector psql -U vdb_guardian -d vdb_guardian -tAc "SELECT COUNT(*) FROM ${TARGET_TABLE};" | tr -d '[:space:]')"
+row_count="$(psql "${PG_URL}" -tAc "SELECT COUNT(*) FROM ${TARGET_TABLE};" | tr -d '[:space:]')"
 if [[ "${row_count}" != "${EXPECTED_RECORDS}" ]]; then
   echo "row_count=${row_count}" >&2
   exit 1

@@ -33,6 +33,7 @@ Implemented in this scaffold:
 - Minimal Milvus connector with real Go SDK adapter for migration MVP source-side search.
 - Minimal pgvector connector for migration MVP target-side search.
 - Local offline verification pipeline.
+- `vdbg run-offline-pipeline` typed-config memory-fixture CLI for database-free offline pipeline smoke runs.
 - Offline verify fixture CLI command.
 - Local Milvus and pgvector migration Docker Compose stack.
 - Milvus synthetic fixture seeding.
@@ -67,15 +68,15 @@ Implemented in this scaffold:
 - Python compare CLI using the Go/Python JSON engine protocol.
 - Artifact-backed fingerprint comparison.
 - Python Jaccard distance, boundary flip rate, and weighted fingerprint distance.
+- Job storage config seam for local durable lifecycle metadata.
+- SQLite job store implementation with transactional records, unique idempotency keys, optimistic version checks, and audit events.
 - Unit tests for all implemented methods.
 - Makefile quality gates.
 
 Planned but not yet implemented:
 
-- Milvus seed CLI integration tests against the local migration stack.
-- pgvector seed CLI integration tests against the local migration stack.
 - API routes.
-- Persistent job storage.
+- SQLite job store runner/API wiring.
 - Full report generation.
 
 ## Development requirements
@@ -101,6 +102,8 @@ make tidy         # go mod tidy + go mod verify
 make pre-commit   # run all pre-commit hooks across the repo
 make ci           # fmt-check + lint + test + coverage (mirrors PR-blocking CI)
 make migration-stack-config
+make smoke-milvus-seed     # opt-in local Docker seed/search/artifact smoke
+make smoke-pgvector-seed   # opt-in local Docker seed/search/artifact smoke
 ```
 
 Go only:
@@ -134,6 +137,8 @@ with CI behavior.
 go run ./cmd/vdbg --version
 go run ./cmd/vdb-guardian-server
 go run ./cmd/vdbg offline-verify --fixture testdata/offline/basic.json --artifact-dir /tmp/vdb-guardian-offline
+rm -rf /tmp/vdb-guardian-offline-pipeline-smoke && mkdir -p /tmp/vdb-guardian-offline-pipeline-smoke
+go run ./cmd/vdbg run-offline-pipeline --config configs/offline-pipeline.example.yaml --artifact-dir /tmp/vdb-guardian-offline-pipeline-smoke
 go run ./cmd/vdbg generate-synthetic-fixture --output testdata/migration/synthetic-small.json --seed 42 --dimension 8 --records 100 --queries 10 --metric cosine
 go run ./cmd/vdbg seed-milvus --fixture testdata/migration/synthetic-small.json --address localhost:19530
 go run ./cmd/vdbg search-milvus --fixture testdata/migration/synthetic-small.json --address localhost:19530 --top-k 3 --expand-k 5
@@ -153,6 +158,8 @@ go run ./cmd/vdbg compare-artifacts --source /tmp/vdb-guardian-source-fingerprin
 go run ./cmd/vdbg compare-full-records --source testdata/migration/source-full-record-artifact.json --target testdata/migration/target-full-record-artifact.json --output /tmp/vdb-guardian-full-record-compare.json
 ```
 
+`make smoke-milvus-seed` and `make smoke-pgvector-seed` are opt-in local Docker smokes and are not part of `make test`. They start the local migration stack, use `testdata/migration/synthetic-small.json`, validate expanded search behavior, check fingerprint artifacts, verify `0600` artifact permissions, and retain generated run directories under `/tmp` for debugging. The pgvector smoke uses the local Compose default credential unless `VDB_GUARDIAN_LOCAL_PG_URL` is supplied; logs redact connection details.
+
 ## Engine protocol
 
 The Go control plane can invoke the Python fingerprint engine through `internal/engine.PythonRunner`. The current subprocess command is:
@@ -166,7 +173,7 @@ See `docs/engine-protocol.md` for the JSON input/output contract and `docs/finge
 
 ## Memory connector
 
-The memory connector lives in `internal/connectors`. It returns deterministic precomputed ranked hits through the same `Connector` interface that future Milvus and pgvector connectors will implement.
+The memory connector lives in `internal/connectors`. It returns deterministic precomputed ranked hits through the same `Connector` interface used by Milvus, pgvector, and later connector implementations.
 
 See `docs/memory-connector.md` for local verification usage and limitations.
 
@@ -214,7 +221,14 @@ See `docs/local-verification-runner.md` for the current workflow and limitations
 
 The local offline pipeline lives in `internal/pipeline`. It connects source and target connectors, fingerprint artifact building, and the verification runner into a database-free end-to-end verification path.
 
-See `docs/local-offline-pipeline.md` for the workflow, generated artifacts, and current limitations.
+Run the typed-config memory-fixture CLI smoke without Docker or live databases:
+
+```bash
+rm -rf /tmp/vdb-guardian-offline-pipeline-smoke && mkdir -p /tmp/vdb-guardian-offline-pipeline-smoke
+go run ./cmd/vdbg run-offline-pipeline --config configs/offline-pipeline.example.yaml --artifact-dir /tmp/vdb-guardian-offline-pipeline-smoke
+```
+
+See `docs/local-offline-pipeline.md` for the workflow, CLI flags, generated artifacts, and current limitations.
 
 ## Offline verify fixture command
 

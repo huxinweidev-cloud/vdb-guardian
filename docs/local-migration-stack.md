@@ -106,6 +106,16 @@ make migration-stack-down
 
 This removes containers and the Compose network. Named volumes are preserved unless removed manually.
 
+## Milvus seed/search/artifact smoke check
+
+After the Milvus gRPC port is reachable, the source-side seed/search/artifact loop can be verified with the opt-in smoke target:
+
+```bash
+make smoke-milvus-seed
+```
+
+The target is intentionally excluded from `make test` because it starts the local Docker migration stack. It uses `testdata/migration/synthetic-small.json`, recreates only the selected local Milvus collection through `seed-milvus`, verifies `search-milvus --expand-k 5`, writes a source fingerprint artifact, checks that the artifact contains 10 query fingerprints, and asserts `0600` artifact permissions. It honors `VDB_GUARDIAN_MILVUS_PORT`, uses bounded retries around collection seed/search stability, retains generated artifacts under `/tmp/vdb-guardian-milvus-seed-smoke.*` by default, and does not delete Docker volumes.
+
 ## pgvector seed smoke check
 
 After the PostgreSQL pgvector service is healthy, the target-side seed loop can be verified with:
@@ -171,6 +181,14 @@ python -m json.tool /tmp/vdb-guardian-target-fingerprint.json >/dev/null
 ```
 
 For the committed small fixture, the expected artifact contains `10` query fingerprints.
+
+The pgvector-only seed/search/artifact checks can also be run as one opt-in Docker smoke:
+
+```bash
+make smoke-pgvector-seed
+```
+
+This smoke verifies `100` seeded rows, vector dimension `8`, `search-pgvector --expand-k 5` returning `5` hits, a valid target fingerprint artifact with `10` query fingerprints, `0600` artifact permissions, and a recursive secret scan over the smoke run directory. It is intentionally outside `make test` because it requires Docker and local ports, redacts the PostgreSQL connection URL in logs, and retains generated artifacts under `/tmp` unless `VDBG_SMOKE_RUN_DIR` is set.
 
 ## Milvus seed smoke check
 

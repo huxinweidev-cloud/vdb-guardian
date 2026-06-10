@@ -180,7 +180,10 @@ Coverage is a gate, not proof of completeness. Migration changes should cover th
 - CLI flag parsing and incompatible-option errors.
 - Artifact/report contract, file permissions, and secret hygiene.
 - Opt-in Docker E2E smoke for real Milvus and pgvector behavior.
+- Milvus fixture seeding, search, source fingerprint artifact, artifact permission, or source-side retrieval behavior changes should run `make smoke-milvus-seed`; the smoke validates the committed small fixture row count, expanded search hits, source artifact JSON shape, `0600` artifact permissions, and generated-artifact secret scanning.
+- pgvector fixture seeding, search, target fingerprint artifact, artifact permission, or target-side retrieval behavior changes should run `make smoke-pgvector-seed`; the smoke validates the committed small fixture row count, vector dimension, expanded search hits, target artifact JSON shape, `0600` artifact permissions, and generated-artifact secret scanning.
 - pgvector COPY-mode migration changes should run `make smoke-migration-copy`; the smoke verifies COPY metrics, full-record compare, target reconciliation with `stale_target_count=0`, `0600` artifacts, and generated-artifact secret scanning. It keeps artifacts under `/tmp` for local troubleshooting and must not print connection URLs or secrets.
+- Changes touching mapped scalar fields, dynamic metadata, partition metadata, renamed mappings, COPY fallback, full-record compare, or target reconciliation should additionally run the opt-in `make smoke-migration-copy-complex` smoke. It uses `testdata/migration/synthetic-complex.json` with 16 records, 8-dimensional vectors, nested JSON, arrays, nulls, renamed scalar columns, dynamic metadata, and partition metadata against the disposable migration Docker stack.
 
 The next ratchet target is total >= 75.0%, `internal/migration` >= 80.0%, and `cmd/vdbg` >= 72.0% after more edge tests land.
 
@@ -207,6 +210,15 @@ make smoke-migration-checkpoint
 
 # Run the opt-in local Docker pgvector COPY smoke
 make smoke-migration-copy
+
+# Run the opt-in local Docker pgvector COPY complex-field smoke
+make smoke-migration-copy-complex
+
+# Run the opt-in local Docker Milvus seed/search/artifact smoke
+make smoke-milvus-seed
+
+# Run the opt-in local Docker pgvector seed/search/artifact smoke
+make smoke-pgvector-seed
 
 # Run the opt-in local Docker target reconciliation/stale cleanup smoke
 make smoke-target-reconciliation-cleanup

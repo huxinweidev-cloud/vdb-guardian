@@ -62,6 +62,7 @@ Python 检索行为指纹算法引擎
 - 最小 Milvus connector 与真实 Go SDK adapter：`internal/connectors`；
 - 最小 pgvector connector：`internal/connectors`；
 - 本地 offline verification pipeline：`internal/pipeline`；
+- `vdbg run-offline-pipeline` 类型化配置 memory-fixture CLI，用于无数据库离线流水线冒烟；
 - offline-verify fixture CLI 命令；
 - 本地 Milvus / pgvector migration Docker Compose 环境；
 - Milvus 合成 fixture 写入器；
@@ -72,6 +73,7 @@ Python 检索行为指纹算法引擎
 - `vdbg seed-pgvector` 真实 pgvector fixture 写入 CLI；
 - `vdbg search-pgvector` 真实 pgvector 检索冒烟 CLI；
 - `vdbg build-pgvector-artifact` 真实 pgvector 指纹 artifact CLI；
+- `make smoke-pgvector-seed` opt-in Docker 冒烟，用小型合成 fixture 验证 pgvector seed/search/target fingerprint artifact；
 - `vdbg compare-artifacts` 真实源/目标指纹 artifact 对比 CLI；
 - `vdbg build-milvus-record-artifact` 与 `vdbg build-pgvector-record-artifact` live 只读 full-record artifact builder，用于消费 passing `map-migration-records` artifact；
 - `vdbg compare-full-records` 本地 full-record artifact 一致性对比 CLI，用于校验 scalar、dynamic metadata、partition 与 vector hash。
@@ -99,6 +101,8 @@ Python 检索行为指纹算法引擎
 - Jaccard distance；
 - boundary flip rate；
 - weighted fingerprint distance；
+- Job Store 配置 seam，用于本地持久化生命周期元数据；
+- SQLite Job Store 实现，支持事务记录、唯一幂等键、乐观版本检查和审计事件；
 - Go / Python 单元测试；
 - `Makefile` 质量门禁；
 - 架构文档和配置示例。
@@ -110,7 +114,7 @@ Python 检索行为指纹算法引擎
 - Milvus seed CLI 针对本地 migration stack 的集成测试；
 - pgvector seed CLI 针对本地 migration stack 的集成测试；
 - HTTP API 路由；
-- 持久化 Job Store；
+- SQLite Job Store runner/API 接线；
 - 完整 Markdown / JSON 报告生成；
 - Kubernetes / Helm 部署；
 - Web UI。
@@ -166,7 +170,16 @@ go run ./cmd/vdbg offline-verify \
 
 该命令不会连接真实数据库，只会基于 fixture 跑通 memory connector、fingerprint artifact builder、Python engine 和 result artifact 写出流程。
 
-### 6. Python 引擎检查
+### 6. Offline Pipeline 类型化配置冒烟检查
+
+```bash
+rm -rf /tmp/vdb-guardian-offline-pipeline-smoke && mkdir -p /tmp/vdb-guardian-offline-pipeline-smoke
+go run ./cmd/vdbg run-offline-pipeline --config configs/offline-pipeline.example.yaml --artifact-dir /tmp/vdb-guardian-offline-pipeline-smoke
+```
+
+该命令不会连接真实数据库，只会使用配置声明的 memory fixture 命中结果、查询 ID 和 artifact 目录，跑通 source/target 指纹构建、本地验证 runner 与结果产物写出流程。
+
+### 7. Python 引擎检查
 
 ```bash
 cd python
@@ -175,7 +188,7 @@ uv run pytest
 uv run python -m vdb_fingerprint_engine.cli --version
 ```
 
-### 7. Python 引擎协议冒烟检查
+### 8. Python 引擎协议冒烟检查
 
 ```bash
 cd python
@@ -192,7 +205,7 @@ cat /tmp/vdb-engine-output.json
 docs/fingerprint-artifact-format.md
 ```
 
-### 8. Memory Connector
+### 9. Memory Connector
 
 Go memory connector 位于：
 
@@ -208,7 +221,7 @@ internal/connectors
 docs/memory-connector.md
 ```
 
-### 9. Milvus Connector
+### 10. Milvus Connector
 
 最小 Milvus connector 位于：
 
@@ -224,7 +237,7 @@ internal/connectors
 docs/milvus-connector.md
 ```
 
-### 10. Milvus inspection CLI
+### 11. Milvus inspection CLI
 
 `vdbg inspect-milvus` 会以只读方式检查 Milvus 元数据，并写出迁移规划 JSON，其中包含 collection schema、字段类型建议、向量索引建议、分区元数据以及支持级别告警。它不会迁移记录，也不会写入 PostgreSQL。
 
@@ -234,7 +247,7 @@ docs/milvus-connector.md
 docs/zh-CN/inspect-milvus-cli.md
 ```
 
-### 11. pgvector schema planning CLI
+### 12. pgvector schema planning CLI
 
 `vdbg plan-pgvector-schema` 会读取 Milvus inspection plan，并写出 dry-run pgvector schema plan，其中包含 PostgreSQL 安全标识符、`CREATE TABLE` 预览、dynamic/partition 元数据列以及向量索引 DDL 建议。它不会连接 PostgreSQL，也不会执行 SQL。
 
@@ -244,7 +257,7 @@ docs/zh-CN/inspect-milvus-cli.md
 docs/zh-CN/plan-pgvector-schema-cli.md
 ```
 
-### 12. schema plan comparison CLI
+### 13. schema plan comparison CLI
 
 `vdbg compare-schema-plans` 会在执行任何 pgvector DDL 前，对比 Milvus inspection plan 与 dry-run pgvector schema plan，检查 collection/table、field/column、primary key、vector dimension、dynamic field、partition metadata 以及 index recommendation 是否一致。它只读取本地 JSON 文件，不连接数据库。
 
@@ -254,7 +267,7 @@ docs/zh-CN/plan-pgvector-schema-cli.md
 docs/zh-CN/compare-schema-plans-cli.md
 ```
 
-### 13. pgvector schema apply CLI
+### 14. pgvector schema apply CLI
 
 `vdbg apply-pgvector-schema` 会读取已经通过对比的 pgvector schema plan，并默认以 dry-run 模式生成 apply report。只有显式传入 `--execute` 和 `--pgvector-connection-url` 时才会连接 PostgreSQL 并执行 `CREATE EXTENSION IF NOT EXISTS vector`、`CREATE TABLE IF NOT EXISTS ...` 以及可选的 `CREATE INDEX IF NOT EXISTS ...`。它不会 drop、truncate、delete 或 alter 现有数据，连接串不会写入 stdout/report。
 
@@ -416,6 +429,14 @@ make migration-stack-up
 docs/local-migration-stack.md
 ```
 
+pgvector-only seed/search/target artifact 可通过 opt-in Docker smoke 一键验证：
+
+```bash
+make smoke-pgvector-seed
+```
+
+该命令会使用 `testdata/migration/synthetic-small.json`，验证 `100` 行、向量维度 `8`、`expand-k=5` 命中数、`10` 个 query fingerprint、artifact `0600` 权限和生成目录 secret scan。该入口不属于 `make test`，因为它需要 Docker 和本地端口。
+
 ### 16. Milvus Fixture 写入器
 
 Milvus fixture 写入器位于：
@@ -490,6 +511,16 @@ go run ./cmd/vdbg build-milvus-artifact \
 ```text
 docs/build-milvus-artifact-cli.md
 ```
+
+### 18.1 Milvus 本地 seed/search/artifact 冒烟
+
+`make smoke-milvus-seed` 是 opt-in 本地 Docker 冒烟目标，不属于 `make test`。它会启动本地 migration stack，使用 `testdata/migration/synthetic-small.json` 重建并写入所选 Milvus collection，执行 `expand-k=5` 检索，再生成 source fingerprint artifact 并校验 10 个 query fingerprints 与 `0600` 文件权限。
+
+```bash
+make smoke-milvus-seed
+```
+
+可通过 `VDB_GUARDIAN_MILVUS_PORT` 指定 Milvus gRPC 端口；脚本不会删除 Docker volumes，生成 artifacts 默认保留在 `/tmp/vdb-guardian-milvus-seed-smoke.*` 以便排障。
 
 ### 19. pgvector Fixture 写入器与真实写入 CLI
 

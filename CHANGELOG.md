@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Community governance files (SECURITY.md, CONTRIBUTING.md, CODE_OF_CONDUCT.md)
 - Dependabot configuration for automated dependency updates
 - Machine-readable diagnostic JSON report for `migrate-and-verify` runs
+- Static HTML report renderer for `migrate-and-verify` report inputs, preserving existing Markdown and diagnostic JSON renderers
 - Read-only `vdbg inspect-milvus` CLI for Milvus metadata inspection and migration planning JSON
 - Dry-run `vdbg plan-pgvector-schema` CLI for pgvector schema and DDL planning from inspection plans
 - Read-only `vdbg compare-schema-plans` CLI for validating Milvus inspection plans against pgvector schema plans before applying DDL
@@ -41,6 +42,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `vdbg migrate-and-verify --full-record-compare` optional orchestration that builds live source/target full-record artifacts, runs full-record equality comparison, and includes the artifacts in Markdown/diagnostic reports
 - Artifact-only `vdbg reconcile-target` and explicitly confirmed `vdbg cleanup-target-stale` for auditing and deleting stale pgvector target rows after upsert-style migrations
 - pgvector migration write modes (`batch-upsert`, `copy`, and `auto`) with report metrics and an opt-in `make smoke-migration-copy` Docker smoke for COPY-mode validation
+- Local disk Artifact Store foundation with safe logical path validation, private `0600` artifact writes, deterministic per-job artifact manifests, and additive static HTML migrate-and-verify reports
+- Complex pgvector COPY smoke coverage through `make smoke-migration-copy-complex` and `testdata/migration/synthetic-complex.json` for mapped scalars, renamed columns, dynamic metadata, partition metadata, nulls, arrays, nested JSON, full-record compare, and reconciliation checks
+- pgvector-only seed/search/target fingerprint smoke through `make smoke-pgvector-seed`, covering the committed small fixture row count, vector dimension, expanded search hits, artifact JSON shape, `0600` artifact permissions, and generated-artifact secret scanning
+- Opt-in `make smoke-milvus-seed` local Docker smoke for Milvus fixture seeding, expanded search, source fingerprint artifact JSON validation, and `0600` artifact permission checks
+- Job Store configuration seam with SQLite path validation, safe example defaults, and operator documentation for lifecycle metadata boundaries
 
 ### Changed
 

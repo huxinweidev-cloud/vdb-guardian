@@ -3,7 +3,7 @@
 	test test-go test-python \
 	coverage coverage-go coverage-python coverage-check \
 	tidy pre-commit ci \
-	migration-stack-config migration-stack-up migration-stack-down migration-stack-status migration-stack-check smoke-migration-checkpoint smoke-target-reconciliation-cleanup smoke-migration-copy
+	migration-stack-config migration-stack-up migration-stack-down migration-stack-status migration-stack-check smoke-milvus-seed smoke-migration-checkpoint smoke-target-reconciliation-cleanup smoke-migration-copy smoke-migration-copy-complex smoke-pgvector-seed
 
 # Format Go and Python source. Writes changes in place.
 fmt: fmt-go fmt-python
@@ -102,6 +102,9 @@ migration-stack-check:
 	scripts/check-migration-stack.sh postgres
 	scripts/check-migration-stack.sh milvus-port
 
+smoke-milvus-seed:
+	scripts/smoke-milvus-seed.sh
+
 smoke-migration-checkpoint:
 	scripts/smoke-migration-checkpoint-resume.sh
 
@@ -110,3 +113,9 @@ smoke-target-reconciliation-cleanup:
 
 smoke-migration-copy:
 	scripts/smoke-migration-copy.sh
+
+smoke-migration-copy-complex:
+	scripts/smoke-migration-copy-complex.sh
+
+smoke-pgvector-seed:
+	scripts/smoke-pgvector-seed.sh

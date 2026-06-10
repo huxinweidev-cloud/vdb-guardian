@@ -128,13 +128,12 @@ Implemented:
 - Record upsert.
 - CLI option parsing and unit tests.
 - Manual local Docker pgvector smoke verification.
+- Opt-in `make smoke-pgvector-seed` seed/search/artifact gate.
+- Source-to-target loop support alongside `vdbg seed-milvus` and `vdbg migrate-and-verify`.
 
 Not yet implemented:
 
 - Automatic Docker stack startup.
-- Automated integration test against the local migration stack.
-- Milvus real SDK seeding command.
-- End-to-end migrate-and-verify command.
 - Index creation such as HNSW or IVFFlat.
 - Metadata columns or schema mapping.
 
@@ -154,4 +153,4 @@ PGVectorConnector.Search
 target fingerprint artifact
 ```
 
-A later Milvus seed command and migrate-and-verify CLI will complete the source-to-target runnable database loop.
+Use `make smoke-pgvector-seed` for the target-side seed/search/artifact gate and `make smoke-milvus-seed` for the matching Milvus source-side seed/search/artifact gate. The broader `vdbg migrate-and-verify` command now provides the runnable source-to-target verification loop when local services are available.

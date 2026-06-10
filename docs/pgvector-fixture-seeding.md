@@ -12,17 +12,16 @@ Implemented capabilities:
 - Create a simple pgvector table if needed.
 - Upsert fixture records by deterministic ID.
 - Return a structured summary with table, dimension, and record counts.
+- CLI command for real database seeding through `vdbg seed-pgvector`.
+- pgx-backed production adapter for local and disposable PostgreSQL/pgvector services.
+- Opt-in Docker smoke coverage through `make smoke-pgvector-seed`.
 
 Not yet implemented:
 
-- CLI command for real database seeding.
-- pgx-backed production adapter for this seeder.
-- Docker integration tests against the migration stack.
 - Index creation such as HNSW or IVFFlat.
 - Metadata columns or complex schema mapping.
-- Milvus fixture seeding.
 
-The first version is intentionally database-adapter driven so the SQL behavior can be unit-tested without starting Docker or connecting to PostgreSQL.
+The seeder remains database-adapter driven so SQL behavior can be unit-tested without starting Docker or connecting to PostgreSQL. The Docker smoke is intentionally opt-in because it creates local containers and uses local ports.
 
 ## API
 
@@ -84,6 +83,16 @@ Vector values are passed as pgvector literals such as:
 
 The upsert behavior makes the same fixture safe to seed repeatedly during local migration experiments.
 
+## Opt-in Docker smoke
+
+Run the pgvector-only seed/search/artifact smoke with:
+
+```bash
+make smoke-pgvector-seed
+```
+
+The smoke starts or reuses the disposable local migration stack, seeds `testdata/migration/synthetic-small.json` into pgvector, verifies `100` rows with vector dimension `8`, runs `search-pgvector` with `--expand-k 5`, builds a target fingerprint artifact with `10` query fingerprints, checks generated artifact permissions are `0600`, and recursively scans the smoke run directory for obvious secret markers. It redacts the PostgreSQL connection URL in logs and keeps generated artifacts under `/tmp` unless `VDBG_SMOKE_RUN_DIR` is set.
+
 ## Validation
 
 The seeder rejects:
@@ -136,4 +145,4 @@ PGVectorConnector.Search(query vectors)
 target fingerprint artifact
 ```
 
-After Milvus fixture seeding and real database adapters are added, pgvector seeded data will be used as the target-side dataset for migration verification and retrieval behavior comparison.
+pgvector seeded data is the target-side dataset for migration verification and retrieval behavior comparison alongside the implemented Milvus fixture seeding path.
