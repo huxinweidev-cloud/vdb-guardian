@@ -8,6 +8,7 @@ import (
 
 	"github.com/h3xwave/vdb-guardian/internal/connectors"
 	"github.com/h3xwave/vdb-guardian/internal/fingerprints"
+	"github.com/h3xwave/vdb-guardian/internal/fixtures"
 )
 
 type milvusArtifactOptions struct {
@@ -22,6 +23,7 @@ type milvusArtifactOptions struct {
 	StableK     int
 	BoundaryK   int
 	Metric      string
+	BatchSize   int
 }
 
 // runMilvusArtifactCommand builds a fingerprint artifact from real Milvus
@@ -68,21 +70,9 @@ func runMilvusArtifactWithFactory(ctx context.Context, args []string, factory fu
 	if connectErr := connector.Connect(ctx); connectErr != nil {
 		return connectErr
 	}
-	results := make([]fingerprints.SearchResult, 0, len(dataset.Queries))
-	for _, query := range dataset.Queries {
-		response, searchErr := connector.Search(ctx, connectors.SearchRequest{
-			Collection:  options.Collection,
-			QueryVector: query.Vector,
-			TopK:        options.TopK,
-			ExpandK:     options.ExpandK,
-		})
-		if searchErr != nil {
-			return fmt.Errorf("search Milvus for query %q: %w", query.ID, searchErr)
-		}
-		results = append(results, fingerprints.SearchResult{
-			QueryID: query.ID,
-			Hits:    fingerprintHitsFromConnector(response.Hits),
-		})
+	results, err := searchMilvusArtifactQueries(ctx, connector, dataset.Queries, options)
+	if err != nil {
+		return err
 	}
 	artifact, err := fingerprints.BuildArtifact(results, fingerprints.BuildOptions{
 		TopK:      options.TopK,
@@ -104,7 +94,53 @@ func runMilvusArtifactWithFactory(ctx context.Context, args []string, factory fu
 	fmt.Printf("expand_k: %d\n", options.ExpandK)
 	fmt.Printf("stable_k: %d\n", options.StableK)
 	fmt.Printf("boundary_k: %d\n", options.BoundaryK)
+	fmt.Printf("batch_size: %d\n", options.BatchSize)
 	return nil
+}
+
+func searchMilvusArtifactQueries(ctx context.Context, connector milvusSearchConnector, queries []fixtures.SyntheticVector, options milvusArtifactOptions) ([]fingerprints.SearchResult, error) {
+	results := make([]fingerprints.SearchResult, 0, len(queries))
+	batchSearcher, canBatch := connector.(connectors.BatchSearcher)
+	if !canBatch || options.BatchSize <= 1 {
+		for _, query := range queries {
+			response, searchErr := connector.Search(ctx, milvusArtifactSearchRequest(query, options))
+			if searchErr != nil {
+				return nil, fmt.Errorf("search Milvus for query %q: %w", query.ID, searchErr)
+			}
+			results = append(results, fingerprints.SearchResult{QueryID: query.ID, Hits: fingerprintHitsFromConnector(response.Hits)})
+		}
+		return results, nil
+	}
+	for start := 0; start < len(queries); start += options.BatchSize {
+		end := start + options.BatchSize
+		if end > len(queries) {
+			end = len(queries)
+		}
+		requests := make([]connectors.SearchRequest, 0, end-start)
+		for _, query := range queries[start:end] {
+			requests = append(requests, milvusArtifactSearchRequest(query, options))
+		}
+		responses, searchErr := batchSearcher.SearchBatch(ctx, requests)
+		if searchErr != nil {
+			return nil, fmt.Errorf("search Milvus batch starting at query %q: %w", queries[start].ID, searchErr)
+		}
+		if len(responses) != len(requests) {
+			return nil, fmt.Errorf("Milvus batch returned %d responses for %d requests", len(responses), len(requests))
+		}
+		for index, response := range responses {
+			results = append(results, fingerprints.SearchResult{QueryID: queries[start+index].ID, Hits: fingerprintHitsFromConnector(response.Hits)})
+		}
+	}
+	return results, nil
+}
+
+func milvusArtifactSearchRequest(query fixtures.SyntheticVector, options milvusArtifactOptions) connectors.SearchRequest {
+	return connectors.SearchRequest{
+		Collection:  options.Collection,
+		QueryVector: query.Vector,
+		TopK:        options.TopK,
+		ExpandK:     options.ExpandK,
+	}
 }
 
 func parseMilvusArtifactOptions(args []string) (milvusArtifactOptions, error) {
@@ -123,6 +159,7 @@ func parseMilvusArtifactOptions(args []string) (milvusArtifactOptions, error) {
 	flagSet.IntVar(&options.StableK, "stable-k", 2, "leading hit count for stable_neighbors")
 	flagSet.IntVar(&options.BoundaryK, "boundary-k", 1, "rank-window width around the topK cutoff")
 	flagSet.StringVar(&options.Metric, "metric", connectors.MilvusMetricCosine, "Milvus metric: cosine or l2")
+	flagSet.IntVar(&options.BatchSize, "batch-size", 1, "number of fixture queries per optional connector batch search")
 	if err := flagSet.Parse(args); err != nil {
 		return milvusArtifactOptions{}, err
 	}
@@ -149,6 +186,9 @@ func parseMilvusArtifactOptions(args []string) (milvusArtifactOptions, error) {
 	}
 	if options.Metric != connectors.MilvusMetricCosine && options.Metric != connectors.MilvusMetricL2 {
 		return milvusArtifactOptions{}, fmt.Errorf("unsupported Milvus metric %q", options.Metric)
+	}
+	if options.BatchSize <= 0 {
+		return milvusArtifactOptions{}, errors.New("batch-size must be positive")
 	}
 	return options, nil
 }

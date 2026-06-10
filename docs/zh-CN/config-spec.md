@@ -21,6 +21,9 @@ runtime:
   artifact_store:
     type: local
     path: ./artifacts
+  job_store:
+    type: sqlite
+    path: ./.vdb-guardian/jobs.sqlite
 
 source:
   type: milvus
@@ -65,6 +68,10 @@ report:
 
 - `runtime.artifact_store.type` 可以为空、`local` 或 `memory`。
 - 当存储类型为 `local` 时，需提供 `runtime.artifact_store.path`。
+- `runtime.job_store.type` 可以为空、`sqlite` 或 `memory`。
+- 空的 `runtime.job_store.type` 保持对现有 CLI 命令的向后兼容，不会强制写入持久化作业数据库。
+- 当 `runtime.job_store.type` 为 `sqlite` 时，`runtime.job_store.path` 必须指向一个数据库文件，例如 `./.vdb-guardian/jobs.sqlite`。
+- Job Store 只作为控制平面元数据边界：用于生命周期状态、审计事件、脱敏错误和 artifact 引用，不用于保存连接器凭据、查询向量、记录载荷或报告正文。
 
 ### 数据源与目标库 (Source and target)
 

@@ -93,11 +93,11 @@ Implemented:
 - Row count smoke check.
 - Single-query normalized vector search.
 - Unit tests through an injected connector factory.
+- Opt-in `make smoke-pgvector-seed` Docker gate covering target-side seed/search/artifact behavior.
 
 Not yet implemented:
 
 - Multi-query batch smoke checks.
-- Fingerprint artifact writing from real pgvector results.
-- Automated Docker integration test.
-- Milvus source-side real search smoke check.
-- End-to-end migrate-and-verify command.
+- Direct fingerprint artifact writing from this search command; use `vdbg build-pgvector-artifact` for target artifacts.
+- Milvus source-side search from this command; use `vdbg search-milvus` or `make smoke-milvus-seed`.
+- End-to-end migration verification from this command; use `vdbg migrate-and-verify`.

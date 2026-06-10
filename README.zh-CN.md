@@ -62,6 +62,7 @@ Python 检索行为指纹算法引擎
 - 最小 Milvus connector 与真实 Go SDK adapter：`internal/connectors`；
 - 最小 pgvector connector：`internal/connectors`；
 - 本地 offline verification pipeline：`internal/pipeline`；
+- `vdbg run-offline-pipeline` 类型化配置 memory-fixture CLI，用于无数据库离线流水线冒烟；
 - offline-verify fixture CLI 命令；
 - 本地 Milvus / pgvector migration Docker Compose 环境；
 - Milvus 合成 fixture 写入器；
@@ -72,12 +73,22 @@ Python 检索行为指纹算法引擎
 - `vdbg seed-pgvector` 真实 pgvector fixture 写入 CLI；
 - `vdbg search-pgvector` 真实 pgvector 检索冒烟 CLI；
 - `vdbg build-pgvector-artifact` 真实 pgvector 指纹 artifact CLI；
+- `make smoke-pgvector-seed` opt-in Docker 冒烟，用小型合成 fixture 验证 pgvector seed/search/target fingerprint artifact；
 - `vdbg compare-artifacts` 真实源/目标指纹 artifact 对比 CLI；
-- 最小化 Milvus→pgvector 迁移运行器边界；
+- `vdbg build-milvus-record-artifact` 与 `vdbg build-pgvector-record-artifact` live 只读 full-record artifact builder，用于消费 passing `map-migration-records` artifact；
+- `vdbg compare-full-records` 本地 full-record artifact 一致性对比 CLI，用于校验 scalar、dynamic metadata、partition 与 vector hash。
+- `vdbg inspect-milvus` 只读 Milvus 元数据检查与迁移规划 JSON CLI；
+- `vdbg plan-pgvector-schema` dry-run pgvector schema / DDL 规划 CLI；
+- `vdbg compare-schema-plans` 在 apply pgvector DDL 前执行只读 schema plan 对比门禁；
+- `vdbg apply-pgvector-schema` 默认 dry-run 的 pgvector schema DDL 应用 CLI；
+- `vdbg inspect-pgvector-schema` 只读 live PostgreSQL/pgvector schema inspection CLI；
+- `vdbg compare-applied-schema` 对 planned/live pgvector schema artifact 执行只读 drift gate；
+- `vdbg map-migration-records` 本地 artifact full-record mapping 验证 CLI；
+- 最小化 Milvus→pgvector 迁移运行器边界，支持可选 schema preflight 和 JSON result report；
 - 已测试的 Milvus 读 / pgvector 写迁移适配器边界；
 - 真实 Milvus SDK 迁移读取器与 pgx 驱动的 pgvector 迁移写入器；
-- `vdbg migrate` 真实 Milvus→pgvector 迁移 CLI；
-- `vdbg migrate-and-verify` 一键真实迁移与指纹对比 CLI；
+- `vdbg migrate` 真实 Milvus→pgvector 迁移 CLI，支持从 `map-migration-records` artifact 可选执行 mapping-driven full-record migration。
+- `vdbg migrate-and-verify` 一键真实迁移、严格行数校验、质量门禁、指纹对比、Markdown/diagnostic 报告 CLI，并支持可选 `--full-record-compare` full-record equality gate 与面向临时冒烟环境的可选 `--reset-target` 清理；
 - 合成向量数据生成器；
 - 指纹 artifact builder：`internal/fingerprints`；
 - 指纹引擎接口：`internal/engine`；
@@ -90,6 +101,8 @@ Python 检索行为指纹算法引擎
 - Jaccard distance；
 - boundary flip rate；
 - weighted fingerprint distance；
+- Job Store 配置 seam，用于本地持久化生命周期元数据；
+- SQLite Job Store 实现，支持事务记录、唯一幂等键、乐观版本检查和审计事件；
 - Go / Python 单元测试；
 - `Makefile` 质量门禁；
 - 架构文档和配置示例。
@@ -101,7 +114,7 @@ Python 检索行为指纹算法引擎
 - Milvus seed CLI 针对本地 migration stack 的集成测试；
 - pgvector seed CLI 针对本地 migration stack 的集成测试；
 - HTTP API 路由；
-- 持久化 Job Store；
+- SQLite Job Store runner/API 接线；
 - 完整 Markdown / JSON 报告生成；
 - Kubernetes / Helm 部署；
 - Web UI。
@@ -157,7 +170,16 @@ go run ./cmd/vdbg offline-verify \
 
 该命令不会连接真实数据库，只会基于 fixture 跑通 memory connector、fingerprint artifact builder、Python engine 和 result artifact 写出流程。
 
-### 6. Python 引擎检查
+### 6. Offline Pipeline 类型化配置冒烟检查
+
+```bash
+rm -rf /tmp/vdb-guardian-offline-pipeline-smoke && mkdir -p /tmp/vdb-guardian-offline-pipeline-smoke
+go run ./cmd/vdbg run-offline-pipeline --config configs/offline-pipeline.example.yaml --artifact-dir /tmp/vdb-guardian-offline-pipeline-smoke
+```
+
+该命令不会连接真实数据库，只会使用配置声明的 memory fixture 命中结果、查询 ID 和 artifact 目录，跑通 source/target 指纹构建、本地验证 runner 与结果产物写出流程。
+
+### 7. Python 引擎检查
 
 ```bash
 cd python
@@ -166,7 +188,7 @@ uv run pytest
 uv run python -m vdb_fingerprint_engine.cli --version
 ```
 
-### 7. Python 引擎协议冒烟检查
+### 8. Python 引擎协议冒烟检查
 
 ```bash
 cd python
@@ -183,7 +205,7 @@ cat /tmp/vdb-engine-output.json
 docs/fingerprint-artifact-format.md
 ```
 
-### 8. Memory Connector
+### 9. Memory Connector
 
 Go memory connector 位于：
 
@@ -199,7 +221,7 @@ internal/connectors
 docs/memory-connector.md
 ```
 
-### 9. Milvus Connector
+### 10. Milvus Connector
 
 最小 Milvus connector 位于：
 
@@ -215,7 +237,95 @@ internal/connectors
 docs/milvus-connector.md
 ```
 
-### 10. pgvector Connector
+### 11. Milvus inspection CLI
+
+`vdbg inspect-milvus` 会以只读方式检查 Milvus 元数据，并写出迁移规划 JSON，其中包含 collection schema、字段类型建议、向量索引建议、分区元数据以及支持级别告警。它不会迁移记录，也不会写入 PostgreSQL。
+
+详细说明见：
+
+```text
+docs/zh-CN/inspect-milvus-cli.md
+```
+
+### 12. pgvector schema planning CLI
+
+`vdbg plan-pgvector-schema` 会读取 Milvus inspection plan，并写出 dry-run pgvector schema plan，其中包含 PostgreSQL 安全标识符、`CREATE TABLE` 预览、dynamic/partition 元数据列以及向量索引 DDL 建议。它不会连接 PostgreSQL，也不会执行 SQL。
+
+详细说明见：
+
+```text
+docs/zh-CN/plan-pgvector-schema-cli.md
+```
+
+### 13. schema plan comparison CLI
+
+`vdbg compare-schema-plans` 会在执行任何 pgvector DDL 前，对比 Milvus inspection plan 与 dry-run pgvector schema plan，检查 collection/table、field/column、primary key、vector dimension、dynamic field、partition metadata 以及 index recommendation 是否一致。它只读取本地 JSON 文件，不连接数据库。
+
+详细说明见：
+
+```text
+docs/zh-CN/compare-schema-plans-cli.md
+```
+
+### 14. pgvector schema apply CLI
+
+`vdbg apply-pgvector-schema` 会读取已经通过对比的 pgvector schema plan，并默认以 dry-run 模式生成 apply report。只有显式传入 `--execute` 和 `--pgvector-connection-url` 时才会连接 PostgreSQL 并执行 `CREATE EXTENSION IF NOT EXISTS vector`、`CREATE TABLE IF NOT EXISTS ...` 以及可选的 `CREATE INDEX IF NOT EXISTS ...`。它不会 drop、truncate、delete 或 alter 现有数据，连接串不会写入 stdout/report。
+
+详细说明见：
+
+```text
+docs/zh-CN/apply-pgvector-schema-cli.md
+```
+
+### 14. live pgvector schema inspection CLI
+
+`vdbg inspect-pgvector-schema` 会以只读方式连接 PostgreSQL/pgvector，读取 pgvector extension、table/column、primary key、vector dimension 和 index 元数据，生成 live schema inspection JSON。它不执行 DDL/DML、不读取行级 payload、不修复 drift，连接串不会写入 stdout/report。
+
+详细说明见：
+
+```text
+docs/zh-CN/inspect-pgvector-schema-cli.md
+```
+
+### 15. applied pgvector schema comparison CLI
+
+`vdbg compare-applied-schema` 会读取 `plan-pgvector-schema` 生成的 schema plan 与 `inspect-pgvector-schema` 生成的 live schema inspection，并执行只读 drift gate。它不会连接 PostgreSQL，也不会执行 SQL；发现阻断 drift 时会先写出 JSON report，再返回非零。
+
+```bash
+go run ./cmd/vdbg compare-applied-schema \
+  --schema-plan /tmp/vdb-guardian-pgvector-schema-plan.json \
+  --live-schema /tmp/vdb-guardian-live-pgvector-schema.json \
+  --output /tmp/vdb-guardian-applied-schema-compare-report.json
+```
+
+它会检查 table、column、type、nullable、primary key、vector dimension、pgvector extension 以及 supported index name/method。额外 live table/column/index 会作为 warning 进入 report。
+
+详见 `docs/zh-CN/compare-applied-schema-cli.md`。
+
+### 16. migration record mapping CLI
+
+`vdbg map-migration-records` 会读取 `plan-pgvector-schema` 生成的 schema plan，并生成本地 full-record mapping report。它不连接 Milvus/PostgreSQL、不读取行数据、不执行 DDL/DML；如果 mapping 存在 blocking issue，会先写出 JSON report，再返回非零。
+
+```bash
+go run ./cmd/vdbg map-migration-records \
+  --schema-plan /tmp/vdb-guardian-pgvector-schema-plan.json \
+  --output /tmp/vdb-guardian-record-mapping.json
+
+go run ./cmd/vdbg migrate \
+  --milvus-address localhost:19530 \
+  --pgvector-connection-url '[REDACTED]' \
+  --dimension 8 \
+  --require-schema-match \
+  --schema-plan /tmp/vdb-guardian-pgvector-schema-plan.json \
+  --live-schema /tmp/vdb-guardian-live-pgvector-schema.json \
+  --record-mapping /tmp/vdb-guardian-record-mapping.json \
+  --output /tmp/vdb-guardian-migration-report.json \
+  --job-id migration-smoke
+```
+
+详见 `docs/zh-CN/map-migration-records-cli.md`。
+
+### 17. pgvector Connector
 
 最小 pgvector connector 位于：
 
@@ -319,6 +429,14 @@ make migration-stack-up
 docs/local-migration-stack.md
 ```
 
+pgvector-only seed/search/target artifact 可通过 opt-in Docker smoke 一键验证：
+
+```bash
+make smoke-pgvector-seed
+```
+
+该命令会使用 `testdata/migration/synthetic-small.json`，验证 `100` 行、向量维度 `8`、`expand-k=5` 命中数、`10` 个 query fingerprint、artifact `0600` 权限和生成目录 secret scan。该入口不属于 `make test`，因为它需要 Docker 和本地端口。
+
 ### 16. Milvus Fixture 写入器
 
 Milvus fixture 写入器位于：
@@ -393,6 +511,16 @@ go run ./cmd/vdbg build-milvus-artifact \
 ```text
 docs/build-milvus-artifact-cli.md
 ```
+
+### 18.1 Milvus 本地 seed/search/artifact 冒烟
+
+`make smoke-milvus-seed` 是 opt-in 本地 Docker 冒烟目标，不属于 `make test`。它会启动本地 migration stack，使用 `testdata/migration/synthetic-small.json` 重建并写入所选 Milvus collection，执行 `expand-k=5` 检索，再生成 source fingerprint artifact 并校验 10 个 query fingerprints 与 `0600` 文件权限。
+
+```bash
+make smoke-milvus-seed
+```
+
+可通过 `VDB_GUARDIAN_MILVUS_PORT` 指定 Milvus gRPC 端口；脚本不会删除 Docker volumes，生成 artifacts 默认保留在 `/tmp/vdb-guardian-milvus-seed-smoke.*` 以便排障。
 
 ### 19. pgvector Fixture 写入器与真实写入 CLI
 
@@ -482,7 +610,24 @@ go run ./cmd/vdbg compare-artifacts \
 docs/compare-artifacts-cli.md
 ```
 
-### 23. 合成向量 Fixture
+### 23. Full-record Artifact 一致性对比 CLI
+
+`vdbg compare-full-records` 会读取本地 source / target full-record artifact，并校验 scalar、dynamic metadata、partition、vector hash 和 vector dimension 是否一致：
+
+```bash
+go run ./cmd/vdbg compare-full-records \
+  --source testdata/migration/source-full-record-artifact.json \
+  --target testdata/migration/target-full-record-artifact.json \
+  --output /tmp/vdb-guardian-full-record-compare.json
+```
+
+命令会以 `0600` 权限写出 JSON report；当 report 为 `status: fail` 时，命令仍保留诊断产物并返回非零状态。详细说明见：
+
+```text
+docs/zh-CN/full-record-compare-cli.md
+```
+
+### 24. 合成向量 Fixture
 
 `vdbg generate-synthetic-fixture` 命令可以生成固定 seed 的 records 与 query vectors，供后续 Milvus 写入、pgvector 写入和迁移对比使用。
 
@@ -531,9 +676,14 @@ CLAUDE.md
 仓库根目录：
 
 ```bash
-make fmt       # 格式化 Go 和 Python 代码
-make lint      # 运行 go vet 和 ruff check
-make test      # 运行 Go 和 Python 单元测试
+make fmt          # gofmt + ruff format（直接写回文件）
+make fmt-check    # gofmt -l + ruff format --check（仅检查，等价 CI）
+make lint         # go vet + ruff check + golangci-lint
+make test         # 运行 Go 和 Python 单元测试
+make coverage     # 生成 Go 和 Python 覆盖率报告
+make tidy         # go mod tidy + go mod verify
+make pre-commit   # 运行所有 pre-commit hook
+make ci           # fmt-check + lint + test + coverage，本地完整复现 PR 必过的 CI 检查
 make migration-stack-config  # 校验本地 migration Docker Compose 配置，不启动容器
 ```
 
@@ -542,6 +692,8 @@ Go：
 ```bash
 make test-go
 make lint-go
+make lint-golangci   # 需本地已安装 golangci-lint
+make coverage-go
 go test ./...
 ```
 
@@ -554,6 +706,14 @@ uv run pytest
 uv run ruff format .
 uv run ruff check .
 ```
+
+注意：
+
+- `make lint-golangci` 需先安装 `golangci-lint`（[安装指引](https://golangci-lint.run/welcome/install/)）；
+- `make pre-commit` 需先安装 `pre-commit`（`pip install pre-commit && pre-commit install`）；
+- Windows 在 `core.autocrlf=true` 下，`make fmt-check-go` 可能因 CRLF 行尾差异
+  误报文件未格式化。建议执行 `git config core.autocrlf input` 让本地检查行为
+  与 CI 一致。
 
 ## Python 依赖管理
 

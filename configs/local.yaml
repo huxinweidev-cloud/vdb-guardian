@@ -13,6 +13,11 @@ runtime:
     type: local
     # 当类型为 local 时，指定本地的产物存储路径
     path: ./artifacts
+  job_store:
+    # 作业生命周期元数据存储类型；留空表示兼容旧命令且不启用持久化写入
+    type: sqlite
+    # SQLite 本地数据库文件路径；只保存作业状态、审计事件和脱敏引用
+    path: ./.vdb-guardian/jobs.sqlite
 
 source:
   # 源端连接器类型

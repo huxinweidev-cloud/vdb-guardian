@@ -21,6 +21,8 @@ type SearchRequest struct {
 	ExpandK int
 	// Filters contains normalized metadata constraints such as tenant or document type.
 	Filters map[string]string
+	// Partitions optionally scopes Milvus searches to explicit loaded partitions.
+	Partitions []string
 	// Params contains connector-specific search parameters after explicit opt-in.
 	Params map[string]string
 }
@@ -72,4 +74,14 @@ type Connector interface {
 	Search(ctx context.Context, req SearchRequest) (SearchResponse, error)
 	// Close releases any network connections, pools, or local resources held by the connector.
 	Close() error
+}
+
+// BatchSearcher is an optional connector capability for executing multiple
+// normalized vector searches while preserving one SearchResponse per request.
+//
+// Implementations must return responses in the same order as the input requests
+// so artifact builders can keep fixture query IDs aligned with ranked hits.
+type BatchSearcher interface {
+	// SearchBatch executes multiple normalized vector search requests and returns ordered responses.
+	SearchBatch(ctx context.Context, requests []SearchRequest) ([]SearchResponse, error)
 }

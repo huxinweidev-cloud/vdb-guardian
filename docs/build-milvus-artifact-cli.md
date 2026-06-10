@@ -18,7 +18,8 @@ go run ./cmd/vdbg build-milvus-artifact \
   --expand-k 5 \
   --stable-k 2 \
   --boundary-k 1 \
-  --metric cosine
+  --metric cosine \
+  --batch-size 4
 ```
 
 ## Prerequisites
@@ -44,11 +45,11 @@ The command:
 1. Loads a synthetic fixture JSON file.
 2. Requires at least one fixture query.
 3. Connects to Milvus through the real connector SDK adapter.
-4. Searches every fixture query with `expand-k` as the database search limit.
+4. Searches every fixture query with `expand-k` as the database search limit, using optional connector batch search when available and safe for the request group.
 5. Converts connector hits to fingerprint builder hits.
 6. Builds `stable_neighbors`, `boundary_candidates`, and `top_k_ids` through `internal/fingerprints`.
 7. Writes a source fingerprint artifact JSON file.
-8. Prints a compact summary with fixture, output path, collection, query count, and window settings.
+8. Prints a compact summary with fixture, output path, collection, query count, window settings, and batch size.
 
 `top-k` is the business-visible comparison window. `expand-k` is the larger boundary-observation window. `stable-k` controls the leading stable-neighbor set. `boundary-k` controls the rank window around the topK cutoff.
 
@@ -92,6 +93,7 @@ For the committed small fixture, the expected artifact contains `10` query finge
 | `--stable-k` | `2` | Leading hit count used for `stable_neighbors`. Must be `<= top-k`. |
 | `--boundary-k` | `1` | Rank-window width around the topK cutoff. |
 | `--metric` | `cosine` | Search metric, currently `cosine` or `l2`. |
+| `--batch-size` | `1` | Number of fixture queries per optional connector batch search. Falls back to serial search when the connector lacks batch support or when a request group is not batch-compatible. |
 
 ## Current limitations
 

@@ -21,6 +21,9 @@ runtime:
   artifact_store:
     type: local
     path: ./artifacts
+  job_store:
+    type: sqlite
+    path: ./.vdb-guardian/jobs.sqlite
 
 source:
   type: milvus
@@ -65,6 +68,10 @@ report:
 
 - `runtime.artifact_store.type` may be empty, `local`, or `memory`.
 - `runtime.artifact_store.path` is used when the store type is `local`.
+- `runtime.job_store.type` may be empty, `sqlite`, or `memory`.
+- Empty `runtime.job_store.type` keeps existing CLI commands backward compatible and does not force a durable job database to be written.
+- `runtime.job_store.path` is required when `runtime.job_store.type` is `sqlite` and must point to a database file such as `./.vdb-guardian/jobs.sqlite`.
+- Job storage is a control-plane metadata seam only: it is for lifecycle state, audit events, sanitized errors, and artifact references, not connector credentials, query vectors, record payloads, or report bodies.
 
 ### Source and target
 

@@ -7,6 +7,18 @@ job:
   # 任务的名称标识符
   name: milvus-to-pgvector-demo
 
+runtime:
+  artifact_store:
+    # 产物存储的类型，例如 local (本地) 或 memory (内存)
+    type: local
+    # 当类型为 local 时，指定本地的产物存储路径
+    path: ./artifacts
+  job_store:
+    # 作业生命周期元数据存储类型；留空表示兼容旧命令且不启用持久化写入
+    type: sqlite
+    # SQLite 本地数据库文件路径；切勿放入凭据或业务数据
+    path: ./.vdb-guardian/jobs.sqlite
+
 source:
   # 源端连接器类型
   type: milvus

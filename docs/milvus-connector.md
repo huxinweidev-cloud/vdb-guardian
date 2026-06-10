@@ -11,15 +11,19 @@ Implemented capabilities:
 - Connect, count, search, and close through a small adapter boundary.
 - Read Milvus collection `row_count` through SDK collection statistics.
 - Execute one-query vector search through the SDK and convert Milvus hits into normalized `connectors.SearchResponse` values.
+- Seed synthetic fixtures into Milvus through `vdbg seed-milvus` and the opt-in `make smoke-milvus-seed` Docker smoke.
+- Apply normalized string equality metadata filters from `SearchRequest.Filters`.
+- Scope source-side smoke searches to explicit Milvus partitions from `SearchRequest.Partitions`.
+- Execute optional ordered multi-query batches through `connectors.BatchSearcher`.
 - Normalize metric score direction so larger `SearchHit.Score` values are better.
+- Support both Int64 and VarChar primary key collections; integer result IDs are normalized to base-10 strings in `SearchHit.ID`.
 
 Not yet implemented:
 
 - Collection creation from the connector package.
 - Index creation or load orchestration from the connector package.
-- Fixture seeding into Milvus through a CLI.
-- Metadata filters or Milvus boolean expressions.
-- Integration tests against the Docker migration stack.
+- Raw Milvus boolean expressions, range filters, `IN`, `LIKE`, JSON filters, or array filters.
+- Always-on CI integration tests against the Docker migration stack; the seed/search/artifact path is covered by the opt-in local Docker smoke.
 
 The SDK adapter is intentionally narrow and remains behind an internal adapter boundary so connector normalization and SDK request/result conversion stay unit-testable without Docker or network state.
 
@@ -58,10 +62,20 @@ The connector maps the shared `SearchRequest` into a Milvus adapter request:
 SearchRequest.Collection  -> collection name, or DefaultCollection when empty
 SearchRequest.QueryVector -> query vector
 SearchRequest.ExpandK     -> Milvus search limit
+SearchRequest.Filters     -> validated equality expression
+SearchRequest.Partitions  -> optional Milvus partition list
 SearchRequest.Params      -> reserved for connector-specific search params
 ```
 
-The real SDK adapter currently uses the Milvus SDK `IndexFlatSearchParam` and returns one result set for one query vector. Advanced Milvus search params, metadata filters, partitions, and multi-query batching are intentionally deferred until the source-side seed/search loop is stable.
+`SearchRequest.Filters` is a normalized `map[string]string` contract. Each key must be a safe Milvus identifier, and each value is treated as string data. The connector builds expressions such as:
+
+```text
+tenant == "acme" && doc_type == "policy"
+```
+
+String literal escaping is handled by connector code before the expression reaches the SDK. Passing raw boolean expressions through `Filters` is unsupported and rejected.
+
+The real SDK adapter currently uses the Milvus SDK `IndexFlatSearchParam`. Single-query search returns one result set, and `SearchBatch` can submit multiple query vectors in one SDK search when batch request shape is identical: collection, ID field, vector field, metric, limit, params, filter expression, and partitions must match. Empty `SearchRequest.Partitions` preserves Milvus all-loaded-partition search behavior.
 
 The connector returns ranked hits in Milvus result order:
 
@@ -95,7 +109,7 @@ This keeps Milvus output comparable with pgvector and future connectors.
 
 ## Safe identifiers
 
-Milvus collection and field names are restricted to simple identifiers:
+Milvus collection, field, and partition names are restricted to simple identifiers:
 
 ```text
 ^[A-Za-z_][A-Za-z0-9_]*$
@@ -137,4 +151,4 @@ fingerprint artifact builder
 verification runner
 ```
 
-After the real SDK adapter and fixture seeding are added, this connector will feed source-side retrieval behavior into the same artifact comparison path already used by local offline verification.
+With the real SDK adapter and fixture seeding in place, this connector feeds source-side retrieval behavior into the same artifact comparison path already used by local offline verification.

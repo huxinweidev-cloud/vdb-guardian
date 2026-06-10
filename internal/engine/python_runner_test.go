@@ -9,6 +9,39 @@ import (
 	"testing"
 )
 
+// shouldFailWithoutVenv reports whether a missing python/.venv must fail the
+// Go-Python protocol integration test instead of skipping it.
+//
+// ciEnv is the raw value of the CI environment variable. Any non-empty value
+// means the test runs in CI, where the workflow is responsible for
+// provisioning python/.venv via `cd python && uv sync`; skipping there would
+// let protocol drift between the Go and Python schemas pass CI silently. An
+// empty value means a local developer environment, where skipping keeps Go
+// tests runnable without the Python toolchain.
+func shouldFailWithoutVenv(ciEnv string) bool {
+	return ciEnv != ""
+}
+
+func TestShouldFailWithoutVenvReturnsTrueOnlyWhenCIEnvIsSet(t *testing.T) {
+	cases := []struct {
+		name  string
+		ciEnv string
+		want  bool
+	}{
+		{name: "empty CI env keeps local skip behavior", ciEnv: "", want: false},
+		{name: "CI env set to true requires venv", ciEnv: "true", want: true},
+		{name: "CI env set to 1 requires venv", ciEnv: "1", want: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldFailWithoutVenv(tc.ciEnv); got != tc.want {
+				t.Fatalf("shouldFailWithoutVenv(%q) = %v, want %v", tc.ciEnv, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestPythonRunnerCompareInvokesPythonEngine(t *testing.T) {
 	repoRoot := repositoryRoot(t)
 
@@ -21,7 +54,10 @@ func TestPythonRunnerCompareInvokesPythonEngine(t *testing.T) {
 	}
 
 	if _, err := os.Stat(pythonPath); err != nil {
-		t.Skipf("skipping test: python virtual environment not found at %s", pythonPath)
+		if shouldFailWithoutVenv(os.Getenv("CI")) {
+			t.Fatalf("python virtual environment not found at %s: CI must provision python/.venv (run `cd python && uv sync` in the workflow) so the Go-Python protocol integration test is never silently skipped", pythonPath)
+		}
+		t.Skipf("skipping test: python virtual environment not found at %s (run `cd python && uv sync` to enable it)", pythonPath)
 	}
 
 	artifactDir := t.TempDir()

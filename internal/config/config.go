@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -48,6 +50,22 @@ type JobConfig struct {
 type RuntimeConfig struct {
 	// ArtifactStore describes where intermediate fingerprints and reports are stored.
 	ArtifactStore ArtifactStoreConfig `yaml:"artifact_store"`
+	// JobStore describes optional durable lifecycle metadata storage for local jobs.
+	JobStore JobStoreConfig `yaml:"job_store"`
+}
+
+// JobStoreConfig selects the durable job metadata backend and its local database
+// path when SQLite persistence is enabled. The store is intentionally separate
+// from ArtifactStore because it stores job state, audit events, and sanitized
+// references rather than fingerprint or report payloads.
+//
+// JobStoreConfig 用于选择持久化作业元数据后端，并在启用 SQLite 持久化时指定本地数据库路径。
+// 该存储与 ArtifactStore 有意分离，因为它只保存作业状态、审计事件和脱敏引用，而不保存指纹或报告正文。
+type JobStoreConfig struct {
+	// Type identifies the job store backend. Empty keeps existing commands backward compatible.
+	Type string `yaml:"type"`
+	// Path identifies the local SQLite database file when Type is sqlite.
+	Path string `yaml:"path"`
 }
 
 // ArtifactStoreConfig selects the artifact store backend and its local path when
@@ -94,6 +112,8 @@ type QueryConfig struct {
 	ExpandK int `yaml:"expand_k"`
 	// SampleSize is the number of verification queries to collect or generate.
 	SampleSize int `yaml:"sample_size"`
+	// OfflineQueryIDs lists explicit query identifiers for memory-backed offline pipeline runs.
+	OfflineQueryIDs []string `yaml:"offline_query_ids"`
 	// Filters controls whether metadata-filter behavior should be included.
 	Filters FilterConfig `yaml:"filters"`
 }
@@ -198,6 +218,9 @@ func (c Config) Validate() error {
 	if err := c.Runtime.ArtifactStore.Validate(); err != nil {
 		return err
 	}
+	if err := c.Runtime.JobStore.Validate(); err != nil {
+		return err
+	}
 	if err := c.Query.Validate(); err != nil {
 		return err
 	}
@@ -222,6 +245,31 @@ func (c ArtifactStoreConfig) Validate() error {
 		return nil
 	default:
 		return fmt.Errorf("runtime.artifact_store.type %q is not supported", c.Type)
+	}
+}
+
+// Validate checks durable job metadata store settings. Empty settings remain valid
+// for backward compatibility; SQLite requires an explicit database file path so
+// operators know where lifecycle metadata and audit rows will be written.
+//
+// Validate 校验持久化作业元数据存储设置。空设置保持向后兼容；SQLite 需要显式数据库文件路径，
+// 以便操作人员清楚生命周期元数据和审计行会写入何处。
+func (c JobStoreConfig) Validate() error {
+	switch c.Type {
+	case "":
+		return nil
+	case "sqlite":
+		if c.Path == "" {
+			return fmt.Errorf("runtime.job_store.path must not be empty when runtime.job_store.type is sqlite")
+		}
+		if filepath.Base(filepath.Clean(c.Path)) == "." || strings.HasSuffix(c.Path, "/") || strings.HasSuffix(c.Path, string(os.PathSeparator)) {
+			return fmt.Errorf("runtime.job_store.path must point to a sqlite database file")
+		}
+		return nil
+	case "memory":
+		return nil
+	default:
+		return fmt.Errorf("runtime.job_store.type %q is not supported", c.Type)
 	}
 }
 

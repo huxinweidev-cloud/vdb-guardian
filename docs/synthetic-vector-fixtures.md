@@ -70,4 +70,4 @@ The generator uses a fixed seed. Re-running the same command with the same optio
 
 ## Current limitations
 
-The fixture generator does not yet seed Milvus or pgvector directly. Database seeders and real connector tests will consume this fixture in later MVP steps.
+The fixture generator only writes JSON; it does not seed Milvus or pgvector directly. Use `vdbg seed-milvus` and `vdbg seed-pgvector` to load the fixture into real local services, and use the opt-in `make smoke-milvus-seed` / `make smoke-pgvector-seed` gates to validate the seed/search/artifact loops.

@@ -127,10 +127,10 @@ Implemented:
 - Conversion from connector hits to fingerprint builder input.
 - Python-compatible target fingerprint artifact writing.
 - Unit tests through an injected connector factory.
+- Opt-in `make smoke-pgvector-seed` Docker gate covering target-side seed/search/artifact behavior.
 
 Not yet implemented:
 
-- Milvus source-side real fingerprint artifact generation.
-- Direct compare invocation against a source artifact.
-- Automated Docker integration test.
-- End-to-end migrate-and-verify command.
+- Milvus source-side fingerprint artifact generation from this command; use `vdbg build-milvus-artifact` or `make smoke-milvus-seed`.
+- Direct compare invocation from this command; use `vdbg compare-artifacts` against source and target artifacts.
+- End-to-end migration verification from this command; use `vdbg migrate-and-verify`.

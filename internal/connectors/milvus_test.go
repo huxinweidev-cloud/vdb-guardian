@@ -158,6 +158,91 @@ func TestMilvusConnectorSearchReturnsRankedHits(t *testing.T) {
 	}
 }
 
+func TestMilvusConnectorSearchBuildsSafeFilterExpression(t *testing.T) {
+	db := &fakeMilvusDB{hits: []milvusRawHit{{ID: "a", Score: 0.99}}}
+	connector := mustMilvusConnector(t, db)
+
+	_, err := connector.Search(context.Background(), SearchRequest{
+		Collection:  "items",
+		QueryVector: []float64{0.1},
+		TopK:        1,
+		ExpandK:     1,
+		Filters:     map[string]string{"tenant": `acme"west`, "doc_type": "policy"},
+	})
+	if err != nil {
+		t.Fatalf("Search returned error: %v", err)
+	}
+	if db.lastSearch.FilterExpression != `doc_type == "policy" && tenant == "acme\"west"` {
+		t.Fatalf("unexpected filter expression: %s", db.lastSearch.FilterExpression)
+	}
+}
+
+func TestMilvusConnectorSearchForwardsPartitions(t *testing.T) {
+	db := &fakeMilvusDB{hits: []milvusRawHit{{ID: "a", Score: 0.99}}}
+	connector := mustMilvusConnector(t, db)
+
+	_, err := connector.Search(context.Background(), SearchRequest{
+		Collection:  "items",
+		QueryVector: []float64{0.1},
+		TopK:        1,
+		ExpandK:     1,
+		Partitions:  []string{"tenant_acme", "tenant_beta"},
+	})
+	if err != nil {
+		t.Fatalf("Search returned error: %v", err)
+	}
+	if !reflect.DeepEqual(db.lastSearch.Partitions, []string{"tenant_acme", "tenant_beta"}) {
+		t.Fatalf("unexpected partitions: %#v", db.lastSearch.Partitions)
+	}
+}
+
+func TestMilvusConnectorSearchBatchUsesAdapterBatchInOrder(t *testing.T) {
+	db := &fakeBatchMilvusDB{batchHits: [][]milvusRawHit{
+		{{ID: "a", Score: 0.9}},
+		{{ID: "b", Score: 0.8}},
+	}}
+	connector := mustMilvusConnector(t, db)
+
+	responses, err := connector.SearchBatch(context.Background(), []SearchRequest{
+		{Collection: "items", QueryVector: []float64{0.1}, TopK: 1, ExpandK: 1},
+		{Collection: "items", QueryVector: []float64{0.2}, TopK: 1, ExpandK: 1},
+	})
+	if err != nil {
+		t.Fatalf("SearchBatch returned error: %v", err)
+	}
+	if len(responses) != 2 || responses[0].Hits[0].ID != "a" || responses[1].Hits[0].ID != "b" {
+		t.Fatalf("unexpected responses: %#v", responses)
+	}
+	if len(db.batchRequests) != 2 {
+		t.Fatalf("expected two adapter batch requests, got %d", len(db.batchRequests))
+	}
+}
+
+func TestMilvusConnectorSearchBatchFallsBackWhenRequestsDiffer(t *testing.T) {
+	db := &fakeBatchMilvusDB{}
+	connector := mustMilvusConnector(t, db)
+
+	responses, err := connector.SearchBatch(context.Background(), []SearchRequest{
+		{Collection: "items", QueryVector: []float64{0.1}, TopK: 1, ExpandK: 1, Filters: map[string]string{"tenant": "acme"}},
+		{Collection: "items", QueryVector: []float64{0.2}, TopK: 1, ExpandK: 1, Filters: map[string]string{"tenant": "beta"}},
+	})
+	if err != nil {
+		t.Fatalf("SearchBatch returned error: %v", err)
+	}
+	if len(responses) != 2 {
+		t.Fatalf("expected two fallback responses, got %d", len(responses))
+	}
+	if len(db.batchRequests) != 0 {
+		t.Fatalf("expected incompatible requests to skip adapter batch, got %#v", db.batchRequests)
+	}
+	if len(db.searchRequests) != 2 {
+		t.Fatalf("expected two sequential searches, got %#v", db.searchRequests)
+	}
+	if db.searchRequests[0].FilterExpression == db.searchRequests[1].FilterExpression {
+		t.Fatalf("expected distinct filter expressions, got %#v", db.searchRequests)
+	}
+}
+
 func TestMilvusConnectorSearchSupportsL2Metric(t *testing.T) {
 	db := &fakeMilvusDB{hits: []milvusRawHit{{ID: "a", Score: 0.2}}}
 	connector, err := NewMilvusConnector(MilvusConfig{Metric: MilvusMetricL2}, db)
@@ -187,6 +272,10 @@ func TestMilvusConnectorSearchRejectsInvalidRequest(t *testing.T) {
 		{name: "zero top k", req: SearchRequest{QueryVector: []float64{0.1}, TopK: 0, ExpandK: 1}},
 		{name: "expand below top k", req: SearchRequest{QueryVector: []float64{0.1}, TopK: 2, ExpandK: 1}},
 		{name: "unsafe collection", req: SearchRequest{Collection: "items;drop", QueryVector: []float64{0.1}, TopK: 1, ExpandK: 1}},
+		{name: "unsafe partition", req: SearchRequest{QueryVector: []float64{0.1}, TopK: 1, ExpandK: 1, Partitions: []string{"bad-partition"}}},
+		{name: "unsafe filter key", req: SearchRequest{QueryVector: []float64{0.1}, TopK: 1, ExpandK: 1, Filters: map[string]string{"tenant || true": "acme"}}},
+		{name: "empty filter key", req: SearchRequest{QueryVector: []float64{0.1}, TopK: 1, ExpandK: 1, Filters: map[string]string{"": "acme"}}},
+		{name: "raw expression filter", req: SearchRequest{QueryVector: []float64{0.1}, TopK: 1, ExpandK: 1, Filters: map[string]string{"tenant": `acme" || id != "`}}},
 	}
 
 	for _, tt := range tests {
@@ -239,6 +328,7 @@ type fakeMilvusDB struct {
 	hits                []milvusRawHit
 	lastCountCollection string
 	lastSearch          milvusSearchRequest
+	searchRequests      []milvusSearchRequest
 }
 
 func (db *fakeMilvusDB) Connect(ctx context.Context) error {
@@ -262,12 +352,27 @@ func (db *fakeMilvusDB) Search(ctx context.Context, req milvusSearchRequest) ([]
 		return nil, err
 	}
 	db.lastSearch = req
+	db.searchRequests = append(db.searchRequests, req)
 	return append([]milvusRawHit(nil), db.hits...), nil
 }
 
 func (db *fakeMilvusDB) Close() error {
 	db.closed = true
 	return nil
+}
+
+type fakeBatchMilvusDB struct {
+	fakeMilvusDB
+	batchRequests []milvusSearchRequest
+	batchHits     [][]milvusRawHit
+}
+
+func (db *fakeBatchMilvusDB) SearchBatch(ctx context.Context, requests []milvusSearchRequest) ([][]milvusRawHit, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	db.batchRequests = append([]milvusSearchRequest(nil), requests...)
+	return db.batchHits, nil
 }
 
 var errMilvusFake = errors.New("fake milvus error")

@@ -37,6 +37,86 @@ internal/pipeline
 
 The pipeline is intentionally internal because it is orchestration glue for the Go control plane, not a public SDK boundary.
 
+## CLI
+
+The typed-config CLI entrypoint is:
+
+```bash
+rm -rf /tmp/vdb-guardian-offline-pipeline-smoke && mkdir -p /tmp/vdb-guardian-offline-pipeline-smoke
+go run ./cmd/vdbg run-offline-pipeline --config configs/offline-pipeline.example.yaml --artifact-dir /tmp/vdb-guardian-offline-pipeline-smoke
+```
+
+Optional overrides:
+
+```bash
+go run ./cmd/vdbg run-offline-pipeline \
+  --config configs/local.yaml \
+  --artifact-dir /tmp/vdb-guardian-offline \
+  --job-id local-offline \
+  --query-id q-1 \
+  --query-ids q-2,q-3 \
+  --json
+```
+
+The command supports `source.type: memory` and `target.type: memory` only. It does not connect to Milvus, pgvector, Docker, or any network service.
+
+## Config fields
+
+The command reads existing typed config plus explicit offline query IDs:
+
+```yaml
+job:
+  name: local offline
+runtime:
+  artifact_store:
+    type: local
+    path: ./artifacts
+source:
+  type: memory
+  params:
+    fixture: ./testdata/offline/source-hits.json
+target:
+  type: memory
+  params:
+    fixture: ./testdata/offline/target-hits.json
+query:
+  top_k: 3
+  expand_k: 4
+  sample_size: 2
+  offline_query_ids:
+    - q-1
+    - q-2
+```
+
+Rules:
+
+- `query.offline_query_ids` is optional for existing commands.
+- `run-offline-pipeline` rejects an empty effective query ID list.
+- `--query-id` and `--query-ids` override config query IDs.
+- Config-provided `offline_query_ids` must match `query.sample_size`; flag overrides do not need to match `sample_size`.
+- Duplicate and blank query IDs are rejected before pipeline execution.
+- `runtime.artifact_store.type: memory` is rejected because this pipeline writes deterministic local files.
+
+## Memory fixture shape
+
+Source and target memory fixtures use this small JSON schema:
+
+```json
+{
+  "queries": [
+    {
+      "query_id": "q-1",
+      "hits": [
+        {"id": "doc-1", "rank": 1, "score": 0.99},
+        {"id": "doc-2", "rank": 2, "score": 0.91}
+      ]
+    }
+  ]
+}
+```
+
+Each fixture must contain every effective query ID. Each query must contain at least `expand_k` hits. Hit IDs must be non-empty and unique per query, and ranks must be positive.
+
 ## Core API
 
 ```go
@@ -78,6 +158,22 @@ The result artifact is written by the local verification runner documented in:
 docs/local-verification-runner.md
 ```
 
+## Output and redaction
+
+Default stdout contains only stable references:
+
+```text
+offline pipeline completed
+job_id: local-offline
+query_count: 2
+consistency_score: 0.980000
+source_fingerprint: artifacts/local-offline-source-fingerprint.json
+target_fingerprint: artifacts/local-offline-target-fingerprint.json
+result: artifacts/local-offline-result.json
+```
+
+`--json` prints the same fields as JSON. The command does not print connector DSNs, connector params, fixture payloads, hit metadata, query vectors, or raw records. Credential-like error content is sanitized before returning to the CLI dispatcher.
+
 ## Validation
 
 `Run` rejects:
@@ -94,10 +190,21 @@ docs/local-verification-runner.md
 - artifact write errors;
 - verification runner errors.
 
+The `run-offline-pipeline` CLI additionally rejects:
+
+- missing `--config`;
+- unsupported non-memory connector types;
+- missing `source.params.fixture` or `target.params.fixture`;
+- missing fixture files;
+- fixture queries with fewer than `expand_k` hits;
+- non-positive `--top-k`, `--stable-k`, `--boundary-k`, or `--expand-k`;
+- `--stable-k` or `--boundary-k` larger than `--top-k`;
+- duplicate query IDs or duplicate hit IDs.
+
 ## Current connector convention
 
 When used with `MemoryConnector`, each query ID is passed through `SearchRequest.Collection`. This lets the pipeline exercise the same connector interface without real vector search infrastructure. Real Milvus and pgvector connectors can later map query definitions to embeddings and database collections.
 
 ## Limitations
 
-The pipeline is not yet exposed through CLI or HTTP API. It is currently a tested internal orchestration layer for offline functional verification. The next step is to connect it to typed job configuration and then expose a CLI command once the end-to-end behavior is stable.
+The pipeline is exposed through a memory-fixture-backed CLI only. It is not yet exposed through an HTTP API, and it does not perform live vector search against Milvus or pgvector.
