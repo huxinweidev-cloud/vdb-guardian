@@ -64,10 +64,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Milvus `FLAT` index planning now maps to exact scan/no physical pgvector index instead of emitting unsupported `USING exact_scan` DDL
 - Applied schema comparison now treats PostgreSQL `character varying(n)` as equivalent to planned `varchar(n)`
+- `vdbg` now fails with exit code 2 and an `unknown command` error for unrecognized subcommands instead of printing the banner and exiting 0
+- `vdbg migrate-and-verify` now resolves `--record-mapping` names before any step runs, so reset-target, strict-count, and fingerprint verification operate on the same source collection and target table that the migration writes (previously a mapping with non-default names could truncate and verify the wrong table); mapping identifiers are validated as non-empty safe identifiers before execution
+- `vdbg cleanup-target-stale` now refuses suspected full-table wipes (zero matched records or stale ratio above 50%) unless the new `--allow-full-wipe` flag is passed, and prints `pending_delete_count`/`target_record_count` before deleting
+- Milvus search and migration reads now support Int64 primary key collections by falling back to integer ID conversion (previously the SDK string conversion failed on every AutoID Int64 collection)
+- Milvus migration reads now use the SDK QueryIterator cursor instead of a single bounded query, removing the 16384-row ceiling and the silent truncation risk from stale `row_count` statistics; reads that return fewer records than reported statistics now fail instead of silently dropping data
+- Migration checkpoints now record per-batch boundary record IDs and resume validates them (plus contiguous batch coverage) against the re-read source, aborting resume on read-order drift instead of silently skipping or duplicating records; checkpoints written before this change lack identity fields and require a fresh full migration
+- CI now installs the Python engine virtualenv in the Go test job so the Go-Python protocol integration test runs instead of being silently skipped (it now fails in CI when the venv is missing)
 
 ### Security
 
-- N/A
+- pgvector schema plans now validate `target_type`, index types, and operator classes against whitelists, and `vdbg apply-pgvector-schema` re-renders DDL from structured plan fields (including sanitized-identifier fixed-point checks) and refuses to execute artifact SQL that does not match, blocking DDL injection through tampered schema plan artifacts
+- Schema planning now rejects collections whose names normalize to the same pgvector target table, preventing silent cross-collection table merging
 
 ## [0.1.0] - Unreleased
 
