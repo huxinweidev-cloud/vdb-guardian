@@ -264,6 +264,102 @@ func TestCleanupStaleTargetRecordsRejectsMissingDeletionPrerequisites(t *testing
 	}
 }
 
+func TestCleanupStaleTargetRecordsRejectsFullWipeWhenSourceIsEmpty(t *testing.T) {
+	deleter := &recordingTargetStaleDeleter{}
+	request := targetStaleCleanupRequestFixtureWithMatched(0, []string{"sku-1", "sku-2", "sku-3"})
+
+	_, err := CleanupStaleTargetRecords(context.Background(), deleter, request)
+	if err == nil {
+		t.Fatal("CleanupStaleTargetRecords returned nil error for suspected empty-source full table wipe")
+	}
+	if !errors.Is(err, ErrStaleCleanupRequiresFullWipeConfirmation) {
+		t.Fatalf("error = %v, want ErrStaleCleanupRequiresFullWipeConfirmation sentinel", err)
+	}
+	if strings.Contains(err.Error(), "AllowFullWipe") {
+		t.Fatalf("error = %v, must not leak Go field names to operators", err)
+	}
+	if !strings.Contains(err.Error(), "empty source") {
+		t.Fatalf("error = %v, want suspected empty source explanation", err)
+	}
+	if deleter.called {
+		t.Fatal("deleter was called for suspected empty-source full table wipe")
+	}
+}
+
+func TestCleanupStaleTargetRecordsRejectsWipeWhenStaleRatioExceedsThreshold(t *testing.T) {
+	deleter := &recordingTargetStaleDeleter{}
+	request := targetStaleCleanupRequestFixtureWithMatched(1, []string{"sku-1", "sku-2"})
+
+	_, err := CleanupStaleTargetRecords(context.Background(), deleter, request)
+	if err == nil {
+		t.Fatal("CleanupStaleTargetRecords returned nil error for stale ratio above threshold")
+	}
+	if !errors.Is(err, ErrStaleCleanupRequiresFullWipeConfirmation) {
+		t.Fatalf("error = %v, want ErrStaleCleanupRequiresFullWipeConfirmation sentinel", err)
+	}
+	if strings.Contains(err.Error(), "AllowFullWipe") {
+		t.Fatalf("error = %v, must not leak Go field names to operators", err)
+	}
+	if !strings.Contains(err.Error(), "threshold") {
+		t.Fatalf("error = %v, want stale ratio threshold explanation", err)
+	}
+	if deleter.called {
+		t.Fatal("deleter was called for stale ratio above threshold")
+	}
+}
+
+func TestCleanupStaleTargetRecordsAllowsFullWipeWhenAllowFullWipeConfirmed(t *testing.T) {
+	deleter := &recordingTargetStaleDeleter{deletedCount: 3}
+	request := targetStaleCleanupRequestFixtureWithMatched(0, []string{"sku-2", "sku-3", "sku-1"})
+	request.AllowFullWipe = true
+
+	result, err := CleanupStaleTargetRecords(context.Background(), deleter, request)
+	if err != nil {
+		t.Fatalf("CleanupStaleTargetRecords returned error with AllowFullWipe: %v", err)
+	}
+	if !deleter.called {
+		t.Fatal("deleter was not called despite AllowFullWipe confirmation")
+	}
+	want := TargetStaleCleanupResult{
+		TargetTable:          "public.items",
+		RequestedDeleteCount: 3,
+		DeletedCount:         3,
+		DeletedStaleIDs:      []string{"sku-1", "sku-2", "sku-3"},
+		DryRun:               false,
+	}
+	if !reflect.DeepEqual(result, want) {
+		t.Fatalf("result = %#v, want %#v", result, want)
+	}
+}
+
+func TestCleanupStaleTargetRecordsExecutesWhenStaleRatioAtOrBelowThreshold(t *testing.T) {
+	tests := []struct {
+		name           string
+		matchedRecords int
+		staleIDs       []string
+	}{
+		{name: "ratio below threshold", matchedRecords: 3, staleIDs: []string{"sku-stale"}},
+		{name: "ratio exactly at threshold", matchedRecords: 2, staleIDs: []string{"sku-stale-1", "sku-stale-2"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			deleter := &recordingTargetStaleDeleter{deletedCount: int64(len(tt.staleIDs))}
+			request := targetStaleCleanupRequestFixtureWithMatched(tt.matchedRecords, tt.staleIDs)
+
+			result, err := CleanupStaleTargetRecords(context.Background(), deleter, request)
+			if err != nil {
+				t.Fatalf("CleanupStaleTargetRecords returned error: %v", err)
+			}
+			if !deleter.called {
+				t.Fatal("deleter was not called for stale ratio at or below threshold")
+			}
+			if result.RequestedDeleteCount != len(tt.staleIDs) {
+				t.Fatalf("result = %#v", result)
+			}
+		})
+	}
+}
+
 func TestCleanupStaleTargetRecordsDeletesOnlyStaleTargetIDs(t *testing.T) {
 	deleter := &recordingTargetStaleDeleter{deletedCount: 2}
 	request := targetStaleCleanupRequestFixture([]string{"sku-stale-2", "sku-stale-1"})
@@ -289,7 +385,7 @@ func TestCleanupStaleTargetRecordsDeletesOnlyStaleTargetIDs(t *testing.T) {
 
 func TestCleanupStaleTargetRecordsPreservesStableSortedIDOrder(t *testing.T) {
 	deleter := &recordingTargetStaleDeleter{deletedCount: 4}
-	request := targetStaleCleanupRequestFixture([]string{"sku-2", "sku-10", "sku-1", "sku-2"})
+	request := targetStaleCleanupRequestFixtureWithMatched(5, []string{"sku-2", "sku-10", "sku-1", "sku-2"})
 
 	_, err := CleanupStaleTargetRecords(context.Background(), deleter, request)
 	if err != nil {
@@ -335,12 +431,15 @@ func TestCleanupStaleTargetRecordsPropagatesDeleteError(t *testing.T) {
 }
 
 func targetStaleCleanupRequestFixture(staleIDs []string) TargetStaleCleanupRequest {
+	return targetStaleCleanupRequestFixtureWithMatched(3, staleIDs)
+}
+
+func targetStaleCleanupRequestFixtureWithMatched(matchedRecords int, staleIDs []string) TargetStaleCleanupRequest {
 	ids := append([]string(nil), staleIDs...)
 	status := TargetReconciliationStatusPass
 	if len(ids) > 0 {
 		status = TargetReconciliationStatusFail
 	}
-	matchedRecords := 3
 	return TargetStaleCleanupRequest{
 		TargetTable:        "public.items",
 		ConfirmDeleteStale: true,

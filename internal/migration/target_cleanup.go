@@ -2,6 +2,7 @@ package migration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -17,6 +18,26 @@ type TargetStaleDeleter interface {
 	DeleteTargetRecords(ctx context.Context, table string, ids []string) (int64, error)
 }
 
+// StaleTargetWipeRatioThreshold is the maximum fraction of target records that
+// CleanupStaleTargetRecords deletes in a single cleanup without an explicit
+// AllowFullWipe override.
+//
+// The default of 0.5 means a cleanup is rejected as a suspected mass deletion
+// when more than half of the target records are classified as stale. Legitimate
+// upsert-style migrations normally leave a small stale remainder, while an
+// empty, truncated, or mis-built source artifact marks most or all target
+// records stale and would otherwise wipe the target table.
+const StaleTargetWipeRatioThreshold = 0.5
+
+// ErrStaleCleanupRequiresFullWipeConfirmation is the sentinel error returned
+// when the stale-cleanup wipe circuit breaker rejects a suspected mass
+// deletion. Callers detect it with errors.Is and translate it into their own
+// confirmation mechanism: the library layer stays interface-neutral (a Go
+// caller confirms by setting TargetStaleCleanupRequest.AllowFullWipe, while
+// the CLI layer confirms with its --allow-full-wipe flag and appends that
+// operator-facing hint when wrapping this error).
+var ErrStaleCleanupRequiresFullWipeConfirmation = errors.New("requires explicit full-wipe confirmation")
+
 // TargetStaleCleanupRequest describes a guarded cleanup operation for stale
 // records found only in the migration target.
 //
@@ -27,6 +48,18 @@ type TargetStaleCleanupRequest struct {
 	TargetTable        string
 	Report             TargetReconciliationReport
 	ConfirmDeleteStale bool
+	// AllowFullWipe explicitly authorizes mass stale deletions that the cleanup
+	// circuit breaker would otherwise reject: reports where every target record
+	// is stale with zero matched records (suspected empty source artifact), and
+	// reports whose stale fraction of the target exceeds
+	// StaleTargetWipeRatioThreshold.
+	//
+	// It defaults to false so that an empty or corrupted source artifact fails
+	// closed instead of silently deleting the entire target table. Set it to
+	// true only after manually verifying that the large-scale deletion is
+	// intended, because together with ConfirmDeleteStale it permits deleting up
+	// to 100% of the target records.
+	AllowFullWipe bool
 }
 
 // TargetStaleCleanupResult summarizes a stale target cleanup decision.
@@ -49,8 +82,11 @@ type TargetStaleCleanupResult struct {
 // The helper rejects unsupported report schema versions, inconsistent pass
 // reports, stale count mismatches, missing target table names for destructive
 // cleanup, missing confirmation for non-empty stale ID lists, and nil deleters
-// when deletion is required. It sorts stale IDs before calling the deleter and
-// returns the deleter's deleted count in the cleanup result.
+// when deletion is required. A wipe circuit breaker additionally rejects
+// suspected mass deletions, where zero records matched or the stale fraction of
+// the target exceeds StaleTargetWipeRatioThreshold, unless the request sets
+// AllowFullWipe. It sorts stale IDs before calling the deleter and returns the
+// deleter's deleted count in the cleanup result.
 func CleanupStaleTargetRecords(ctx context.Context, deleter TargetStaleDeleter, request TargetStaleCleanupRequest) (TargetStaleCleanupResult, error) {
 	result := TargetStaleCleanupResult{
 		TargetTable: request.TargetTable,
@@ -63,6 +99,9 @@ func CleanupStaleTargetRecords(ctx context.Context, deleter TargetStaleDeleter, 
 	staleIDs := append([]string(nil), request.Report.StaleTargetIDs...)
 	if len(staleIDs) == 0 {
 		return result, nil
+	}
+	if err := validateStaleTargetWipeGuard(request); err != nil {
+		return TargetStaleCleanupResult{}, err
 	}
 	if !request.ConfirmDeleteStale {
 		return TargetStaleCleanupResult{}, fmt.Errorf("confirm stale target deletion before deleting %d records", len(staleIDs))
@@ -84,6 +123,33 @@ func CleanupStaleTargetRecords(ctx context.Context, deleter TargetStaleDeleter, 
 	result.DeletedStaleIDs = append([]string(nil), staleIDs...)
 	result.DryRun = false
 	return result, nil
+}
+
+// validateStaleTargetWipeGuard is the wipe circuit breaker for stale target
+// cleanups. It assumes the report already passed validateTargetStaleCleanupReport
+// and that at least one stale target ID exists.
+//
+// Unless the request sets AllowFullWipe, it rejects reports where every target
+// record is stale with zero matched records, which is the signature of an empty
+// or truncated source artifact, and reports whose stale fraction of the target
+// exceeds StaleTargetWipeRatioThreshold. Both rejections wrap
+// ErrStaleCleanupRequiresFullWipeConfirmation so callers can attach their own
+// confirmation hint without parsing error text.
+func validateStaleTargetWipeGuard(request TargetStaleCleanupRequest) error {
+	if request.AllowFullWipe {
+		return nil
+	}
+	summary := request.Report.Summary
+	if summary.MatchedRecordCount == 0 && summary.StaleTargetCount > 0 && summary.StaleTargetCount == summary.TargetRecordCount {
+		return fmt.Errorf("refusing to delete all %d target records with zero matched records: suspected empty source artifact / full table wipe: %w", summary.StaleTargetCount, ErrStaleCleanupRequiresFullWipeConfirmation)
+	}
+	if summary.TargetRecordCount > 0 {
+		staleRatio := float64(summary.StaleTargetCount) / float64(summary.TargetRecordCount)
+		if staleRatio > StaleTargetWipeRatioThreshold {
+			return fmt.Errorf("refusing to delete %d of %d target records: stale ratio %.2f exceeds threshold %.2f: %w", summary.StaleTargetCount, summary.TargetRecordCount, staleRatio, StaleTargetWipeRatioThreshold, ErrStaleCleanupRequiresFullWipeConfirmation)
+		}
+	}
+	return nil
 }
 
 func validateTargetStaleCleanupReport(report TargetReconciliationReport) error {

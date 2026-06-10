@@ -55,6 +55,9 @@ go run ./cmd/vdbg cleanup-target-stale \
 可选参数：
 
 - `--target-id-column`: pgvector 目标 ID 列，默认 `id`。
+- `--allow-full-wipe`: 显式允许大规模 stale 删除，默认 false。不加该参数时，全量删除熔断会拒绝两类 report：matched 数量为 0 且全部目标记录都是 stale（典型的空源 / 构建错误的 source artifact 特征）；以及 stale 占目标记录比例超过导出阈值 `StaleTargetWipeRatioThreshold`（默认 0.5）。
+
+执行任何删除之前，命令会先向 stdout 打印 `pending_delete_count` 与 `target_record_count`，让操作者在 DML 执行前看到待删规模。
 
 Cleanup result 会以 `0600` JSON 写出，包含 target table、请求删除数量、实际删除数量和 deleted stale IDs，不会保存 connection URL。
 
@@ -62,6 +65,8 @@ Cleanup result 会以 `0600` JSON 写出，包含 target table、请求删除数
 
 - Reconciliation 是只读、artifact-only。
 - 当存在 stale IDs 时，如果没有 `--confirm-delete-stale`，cleanup 会 fail closed。
+- 全量删除熔断会对疑似大规模删除 fail closed：matched 为 0 且全部目标记录都是 stale，或 stale 占比超过 `StaleTargetWipeRatioThreshold`（0.5）。只有 `--allow-full-wipe` 能放行，因此空源 artifact 不会悄悄清空目标表。
+- Cleanup 会在删除前打印 `pending_delete_count` 与 `target_record_count`，让删除规模提前可见。
 - Cleanup 只消费 report 中的 `stale_target_ids`。
 - Cleanup 在执行 DML 前会校验 report schema、status、计数一致性和 source/target 聚合数量。
 - pgvector 删除会校验/引用 identifier，并将 stale IDs 作为数组参数绑定，不会拼接进 SQL。

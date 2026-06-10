@@ -55,6 +55,9 @@ Required flags:
 Optional flags:
 
 - `--target-id-column`: pgvector target ID column. Defaults to `id`.
+- `--allow-full-wipe`: explicitly allow mass stale deletion. Defaults to false. Without it, a wipe circuit breaker rejects reports where zero records matched and every target record is stale (the signature of an empty or mis-built source artifact), and reports where the stale fraction of the target exceeds the exported threshold `StaleTargetWipeRatioThreshold` (0.5 by default).
+
+Before any deletion the command prints `pending_delete_count` and `target_record_count` to stdout, so the operator can see the scale of the pending delete before DML runs.
 
 The cleanup result is written as `0600` JSON and contains the target table, requested delete count, deleted count, and deleted stale IDs. It never stores the connection URL.
 
@@ -62,6 +65,8 @@ The cleanup result is written as `0600` JSON and contains the target table, requ
 
 - Reconciliation is read-only and artifact-only.
 - Cleanup fails closed unless `--confirm-delete-stale` is supplied when stale IDs exist.
+- A wipe circuit breaker fails closed on suspected mass deletions: zero matched records with all target records stale, or a stale ratio above `StaleTargetWipeRatioThreshold` (0.5). Only `--allow-full-wipe` overrides it, so an empty source artifact cannot silently truncate the target table.
+- Cleanup prints `pending_delete_count` and `target_record_count` before deleting so the scale is visible up front.
 - Cleanup consumes only `stale_target_ids` from the report.
 - Cleanup validates report schema, status, count consistency, and aggregate source/target counts before DML.
 - pgvector deletes use validated/quoted identifiers and bind stale IDs as a query parameter array.
